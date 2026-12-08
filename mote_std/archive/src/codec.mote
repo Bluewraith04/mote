@@ -5,7 +5,7 @@ import { failed, field, format_code, kind_code, kind_of, text_of } from ._codes
 import { archive_count, archive_free, archive_info, archive_read, archive_writer_add, archive_writer_finish, archive_writer_free, archive_writer_new, archive_writer_take } from ._lib
 
 /// The entries of an archive in order. `limit` bounds the bytes of contents (of the unpacked tar for `TarGz`), -1 for none; an `Err` for a bad archive or one over the limit.
-pub fn read(format: Format, bytes: [UInt8], limit: Int = -1) -> Result<List<Entry>, Error> {
+pub fn read(format: Format, bytes: [UInt8], limit: Int = -1) -> Result<List<Entry>, StdError> {
     var source = bytes
     if format == Format.TarGz { source = decompress(Packing.Gzip, bytes, limit)? }
     var error: [UInt8] = [0; 256]
@@ -29,7 +29,7 @@ pub fn read(format: Format, bytes: [UInt8], limit: Int = -1) -> Result<List<Entr
 }
 
 /// The bytes of an archive holding the entries in order. An `Err` for a link in a zip other than a symbolic one, or a path that is not valid.
-pub fn write(format: Format, entries: List<Entry>) -> Result<[UInt8], Error> {
+pub fn write(format: Format, entries: List<Entry>) -> Result<[UInt8], StdError> {
     let handle = archive_writer_new(format_code(format))
     var error: [UInt8] = [0; 256]
     for entry in entries {

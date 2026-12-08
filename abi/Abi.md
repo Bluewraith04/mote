@@ -68,7 +68,7 @@ A *value* is what a binding, field or register holds. An *object* is a heap allo
 * A closure that captures nothing is a static object outside the heap: a header of its closure type and the code pointer; one that captures is allocated with the code pointer at 8 and the captures from 16 in the order of the table. <!-- test: differential_functions_the_compiled_code_shows_the_recorded_results -->
 * A `var` that a closure captures lives in a `Box` both sides hold; a closure keeps the reference to the box, and the function that made it reads and writes the value at offset 8. <!-- test: differential_functions_the_compiled_code_shows_the_recorded_results -->
 * A call through a function value loads the code pointer at offset 8 and calls it with the signature of the function type, with a block for the final values of its `var` parameters last. <!-- test: differential_functions_the_compiled_code_shows_the_recorded_results -->
-* Compiled code runs start-up, then one entry: `main` or a `test` block; a `test` block that faults fails alone, and a program with no `main` runs start-up only. <!-- test: differential_functions_a_test_block_compiled_gives_its_verdict_and_output, docs_every_block_is_run_rejected_as_marked_or_listed_as_a_fragment -->
+* Compiled code runs start-up, then one entry: `main` or a `test` block; a `test` block that faults fails alone, and a program with no `main` runs start-up only. <!-- test: differential_functions_a_test_block_compiled_gives_its_verdict_and_output -->
 * An entry that returns a `Result` keeps it in a data object; when the tag is not `Ok`, the run state holds 1 and the text of the error, the `message` of an `Error` or what the compiled `std.reflect.debug_text` of the error type gives, which the host reads before it frees the code. <!-- test: jit_an_entry_that_returns_an_err_gives_the_message_of_its_error, jit_an_entry_that_returns_an_ok_has_no_error, differential_gate_a_main_that_returns_an_err_ends_with_the_text_of_the_error, differential_gate_a_main_that_returns_an_ok_returns -->
 * A `wrapping_*`, `checked_*`, `saturating_*` or `overflowing_*` operation on an integer of 64 bits uses the overflow flag of the instruction; on a narrower integer it computes the exact value in 64 bits and compares it with the value cut to the width. <!-- test: differential_numeric_the_compiled_code_shows_the_recorded_results -->
 * A `checked_*` result is the optional's tag word, 1 for a value and 0 for none, with the payload beside it; an `overflowing_*` result is the pair of the wrapped value and the overflow flag. <!-- test: differential_numeric_the_compiled_code_shows_the_recorded_results -->
@@ -97,8 +97,8 @@ A *value* is what a binding, field or register holds. An *object* is a heap allo
 * A `Stream` read as a `Stream` of a wider element is a new stream over a resume function that reads the inner one and converts each element. <!-- test: differential_streams_compiled_generators_yield_in_order_widen_and_catch_a_read_from_inside -->
 * Every row of the intrinsic table is emitted except `type_id`, which is a constant; a call of a row left out is a `CompileError`. <!-- test: table_complete -->
 * `==` and `!=` of two `Null` values are constants, and `as` on an enum whose variants all have constants selects the constant of the variant by its tag and cuts it to the integer type. <!-- test: differential_gate_unit_compares_equal_to_null_and_an_enum_with_constants_casts_to_an_integer -->
-* Every `test` block of `std/tests`, every runnable block of `docs/reference` and every program of the corpus gives the verdict, result, fault kind and output recorded for it when compiled, with the optimizer or without, except the blocks `integration/gate_refused.txt` lists, which need a library the machine lacks. <!-- test: differential_gate_every_block_of_std_tests_gives_the_recorded_verdict_and_output, differential_optimized_every_block_of_std_tests_gives_the_recorded_verdict_and_output, docs_every_block_is_run_rejected_as_marked_or_listed_as_a_fragment, docs_every_pass_of_optimize_shows_what_the_unoptimized_run_of_a_block_shows, differential_scalar_the_compiled_code_shows_the_recorded_results, differential_values_the_compiled_code_shows_the_recorded_results, differential_objects_the_compiled_code_shows_the_recorded_results, differential_sequences_the_compiled_code_shows_the_recorded_results, differential_functions_the_compiled_code_shows_the_recorded_results, differential_numeric_the_compiled_code_shows_the_recorded_results, differential_strings_the_compiled_code_shows_the_recorded_results, differential_collections_the_compiled_code_shows_the_recorded_results, differential_meta_the_compiled_code_shows_the_recorded_results, differential_tasks_the_compiled_code_shows_the_recorded_results, differential_channels_the_compiled_code_shows_the_recorded_results, differential_sync_the_compiled_code_shows_the_recorded_results, differential_timed_the_compiled_code_shows_the_recorded_results, differential_ports_the_compiled_code_shows_the_recorded_results, differential_cancel_the_compiled_code_shows_the_recorded_results, differential_deadlock_the_compiled_code_shows_the_recorded_results, differential_streams_the_compiled_code_shows_the_recorded_results -->
-* A recorded result (`name.expect` beside a corpus program and beside a `std/tests` file) holds how `main` ended and its output, or each block's verdict and output; it changes only when the tests run with `MOTE_BLESS=1`, which prints the lines that changed. <!-- test: differential_a_recorded_file_changes_only_when_recording_and_a_difference_is_shown, differential_a_recorded_result_gives_the_ending_and_the_output_lines -->
+* Every `test` block of `std/tests` and every program of the corpus gives the verdict, result, fault kind and output recorded for it when compiled, with the optimizer or without. <!-- test: differential_gate_every_block_of_std_tests_gives_the_recorded_verdict_and_output, differential_optimized_every_block_of_std_tests_gives_the_recorded_verdict_and_output, differential_scalar_the_compiled_code_shows_the_recorded_results, differential_values_the_compiled_code_shows_the_recorded_results, differential_objects_the_compiled_code_shows_the_recorded_results, differential_sequences_the_compiled_code_shows_the_recorded_results, differential_functions_the_compiled_code_shows_the_recorded_results, differential_numeric_the_compiled_code_shows_the_recorded_results, differential_strings_the_compiled_code_shows_the_recorded_results, differential_collections_the_compiled_code_shows_the_recorded_results, differential_meta_the_compiled_code_shows_the_recorded_results, differential_tasks_the_compiled_code_shows_the_recorded_results, differential_channels_the_compiled_code_shows_the_recorded_results, differential_sync_the_compiled_code_shows_the_recorded_results, differential_timed_the_compiled_code_shows_the_recorded_results, differential_ports_the_compiled_code_shows_the_recorded_results, differential_cancel_the_compiled_code_shows_the_recorded_results, differential_deadlock_the_compiled_code_shows_the_recorded_results, differential_streams_the_compiled_code_shows_the_recorded_results -->
+* A recorded result (`name.expect` beside a corpus program and beside a `std/tests` file) holds how `main` ended and its output, or each block's verdict and output; it changes only when the tests run with `MOTE_UPDATE_SNAPSHOTS=1`, which prints the lines that changed. <!-- test: differential_a_recorded_file_changes_only_when_recording_and_a_difference_is_shown, differential_a_recorded_result_gives_the_ending_and_the_output_lines -->
 
 ## Scalars
 
@@ -112,6 +112,7 @@ A *value* is what a binding, field or register holds. An *object* is a heap allo
 | `F32` | 4 |
 | `F64` | 8 |
 | `Ref` | 8 |
+| `V128` | 16 |
 <!-- /table -->
 
 * A scalar's alignment is its size. <!-- test: a_scalar_aligns_to_its_size -->
@@ -325,6 +326,7 @@ enum Tree { Leaf(Int), Node(Box<Tree>, Box<Tree>) }
 | `AtomicInt` | `value`@8 | 0 | 16 |
 | `AtomicBool` | `value`@8 | 0 | 16 |
 | `Port` | `port`@8 | 0 | 16 |
+| `Thread` | `state`@8 `runtime`@16 | 1 | 24 |
 <!-- /table -->
 
 * The payload of a `Task` is its result, of a `Mutex` and a `Once` their value, and of a `Channel` the array that holds its messages. <!-- test: handles_the_payload_keeps_its_reference_slots, handles_a_channel_end_refers_to_its_channel_and_the_channel_to_its_buffer -->
@@ -441,7 +443,6 @@ enum Tree { Leaf(Int), Node(Box<Tree>, Box<Tree>) }
 * A task parked longer than `cold_after` has its live stack copied to a heap buffer and its pages released, and it resumes with the same bytes at the same addresses. <!-- test: queues_a_cold_parked_task_gives_back_its_pages_and_resumes_intact, queues_a_cancelled_cold_task_resumes_and_ends -->
 * A cold stack deeper than 64 KiB keeps its live pages and gives back the rest. <!-- test: queues_a_cold_task_with_a_deep_stack_keeps_its_live_pages_and_drops_the_rest -->
 * A wake that lands while a stack is being copied out is not lost, and a park is handled once. <!-- test: queues_a_wake_during_compaction_is_not_lost -->
-* A seeded run compacts only when asked. <!-- test: queues_a_seeded_run_compacts_only_when_asked_and_resumes_intact -->
 * A slot has no guard page: `stack_limit` is 16 KiB above the bottom of the slot, and a function prologue compares the stack pointer to it. <!-- test: stacks_the_limit_leaves_the_red_zone_above_the_bottom, preempt_a_context_starts_with_its_stack_limit_set_and_no_poll_request -->
 * A switch saves the callee-saved registers on the old stack and swaps the stack pointer; the first switch to a task enters its function with a frame pointer of zero. <!-- test: switch_the_entry_runs_on_the_new_stack_with_its_argument_and_comes_back, switch_the_frame_pointer_chain_of_a_new_task_starts_at_zero, switch_two_tasks_keep_separate_stacks_and_state -->
 * A runtime or native call runs on the worker's OS stack and returns to the task stack; it must not park. <!-- test: switch_a_call_on_the_os_stack_leaves_the_task_stack_and_returns_to_it, queues_a_call_on_the_os_stack_runs_off_the_task_stack_and_returns -->
@@ -461,7 +462,6 @@ enum Tree { Leaf(Int), Node(Box<Tree>, Box<Tree>) }
 * A cancelled timer never fires. <!-- test: timers_a_cancelled_timer_never_fires_and_a_fired_one_cannot_be_cancelled, timers_a_timed_park_cancels_its_timer_when_woken_early -->
 * A sleeping task is parked while others run, and sleepers wake in deadline order. <!-- test: timers_a_task_sleeps_on_the_real_clock_while_others_run, timers_a_sleeping_task_shows_as_parked, timers_sleepers_wake_in_deadline_order_whatever_the_spawn_order -->
 * An `unpark` beats a timed park's timer. <!-- test: timers_a_timed_park_times_out_and_an_unpark_beats_the_timer -->
-* A virtual clock moves only when no task can run, and then jumps to the next deadline. <!-- test: timers_a_virtual_clock_moves_only_when_told_and_never_back, timers_a_virtual_clock_does_not_move_while_tasks_can_run, timers_a_virtual_clock_makes_an_hour_pass_at_once, timers_virtual_sleepers_wake_in_order_at_their_times -->
 
 ### Descriptors
 
@@ -478,19 +478,9 @@ enum Tree { Leaf(Int), Node(Box<Tree>, Box<Tree>) }
 * A stack trap is an overflow, a cancellation or spurious. <!-- test: preempt_a_stack_trap_tells_an_overflow_from_a_spurious_entry -->
 * Cancelling a sleeping task ends its sleep. <!-- test: preempt_cancelling_a_sleeping_task_ends_its_sleep -->
 
-### Seeded runs
-
-* A seeded run has one worker and a virtual clock that starts at zero. <!-- test: seeded_a_run_uses_one_worker_and_a_clock_that_starts_at_zero -->
-* The seed chooses the next ready task, and one seed gives one schedule trace; another seed gives another. <!-- test: seeded_the_next_ready_task_is_chosen_by_the_seed_not_in_spawn_order, seeded_one_seed_gives_one_schedule_every_time, seeded_different_seeds_give_different_schedules -->
-* A seeded counter yields a task at its poll points. <!-- test: seeded_the_preemption_counter_yields_a_task_at_its_poll_points -->
-* A task of a seeded run starts with its `poll` word set and every poll sets it again, so compiled code that never calls the scheduler is preempted at its polls. <!-- test: seeded_a_task_starts_with_its_poll_flag_set_and_every_poll_sets_it_again, aot_seeds_every_task_program_shows_one_result_under_every_seed -->
-* A run gives its stacks back when it ends, though a task was abandoned in one. <!-- test: seeded_a_run_gives_its_stacks_back_when_it_ends_though_a_task_was_abandoned -->
-* A trace starts with the main task and ends when it is done, and every step runs once. <!-- test: seeded_a_schedule_starts_with_the_main_task_and_ends_when_it_is_done, seeded_every_schedule_runs_every_step_once -->
-* The virtual clock jumps forward between events. <!-- test: seeded_the_virtual_clock_jumps_forward_between_events -->
-
 ### Deadlock
 
-* When every task is parked and no timer, descriptor wait or foreign source can wake one, `run` reports a deadlock listing each parked task and what it waits on, with one worker, many workers or a seed. <!-- test: deadlock_all_tasks_parked_with_nothing_to_wake_them_is_reported_with_what_each_waits_on, deadlock_the_report_prints_one_line_for_each_task, deadlock_is_found_with_one_worker_many_workers_and_a_seed -->
+* When every task is parked and no timer, descriptor wait or foreign source can wake one, `run` reports a deadlock listing each parked task and what it waits on, with one worker or many workers. <!-- test: deadlock_all_tasks_parked_with_nothing_to_wake_them_is_reported_with_what_each_waits_on, deadlock_the_report_prints_one_line_for_each_task, deadlock_is_found_with_one_worker_and_many_workers -->
 * A task that waits for a free stack is listed with the others. <!-- test: deadlock_tasks_waiting_for_a_stack_are_reported -->
 * A pending timer, a live foreign source, or a main task that returns is not a deadlock. <!-- test: deadlock_a_pending_timer_is_not_one, deadlock_a_foreign_source_is_not_one_until_it_goes_away_without_waking_anyone, deadlock_a_main_that_returns_while_other_tasks_are_parked_is_not_one -->
 * Tasks that wake each other are never reported, and a panicking task does not hide a deadlock. <!-- test: deadlock_ping_pong_between_tasks_never_looks_like_one, deadlock_a_panicking_task_does_not_hide_one -->
@@ -526,7 +516,7 @@ Shape (size 24)            I64 I64 I64
 
 * A check (overflow, division by zero, shift range, bounds, `!` on a missing value, wrong type) is a compare and a branch to a cold block that calls `Entry::Fault` with a fault site. <!-- test: only_the_fault_entries_never_return, a_raw_id_finds_its_site -->
 * A `FaultSite` is an index into the `FaultTable`; each entry is a `FaultKind` and the `Span` of the check. <!-- test: a_raw_id_finds_its_site -->
-* The kinds a compiled program stops with, and their messages, are the table in [contract.md](../docs/reference/contract.md). <!-- test: faults_the_kinds_a_compiled_program_raises_are_these -->
+* The kinds a compiled program stops with, and their messages, are listed in [contract.md](../docs/advanced/contract.md). <!-- test: faults_the_kinds_a_compiled_program_raises_are_these -->
 * A kind is numbered by its place in `FaultKind::ALL`, and a new kind goes at the end. <!-- test: faults_a_kind_is_numbered_by_its_place_and_new_kinds_go_last -->
 * A fault with a message from `std` is `Raised`; it calls `Entry::FaultMessage` with the message string and no fault site. <!-- test: a_fault_with_a_message_takes_the_message_string_and_no_site -->
 
@@ -572,6 +562,16 @@ Shape (size 24)            I64 I64 I64
 | `Undefer` | `mote_undefer` | none | none |
 | `ScopeEndError` | `mote_scope_end_error` | `I64` | `Ref` |
 | `NativeBlocking` | `mote_native_blocking` | `I64` `I64` `I64` | none |
+| `ThreadSpawn` | `mote_thread_spawn` | `I32` `I64` `Ref` `I64` | `Ref` |
+| `ThreadJoin` | `mote_thread_join` | `Ref` | `I64` |
+| `ThreadReady` | `mote_thread_ready` | `Ref` | `I64` |
+| `ThreadMessage` | `mote_thread_message` | `Ref` | `Ref` |
+| `ThreadYield` | `mote_thread_yield` | none | none |
+| `ThreadCurrentId` | `mote_thread_current_id` | none | `I64` |
+| `ThreadIsMain` | `mote_thread_is_main` | none | `I64` |
+| `ThreadAvailableParallelism` | `mote_thread_available_parallelism` | none | `I64` |
+| `TaskSetWorkers` | `mote_task_set_workers` | `I64` | `I64` |
+| `CurrentContext` | `mote_current_context` | none | `I64` |
 <!-- /table -->
 
 * `Fault` takes the fault site, `Alloc` the type id, `AllocArray` the type id and the element count, `FaultMessage` the message, and `Poll` nothing. <!-- test: allocation_takes_the_context_and_a_type_id_and_returns_a_reference, a_fault_with_a_message_takes_the_message_string_and_no_site -->
@@ -593,7 +593,7 @@ Shape (size 24)            I64 I64 I64
 * The report goes to the host's fault hook, which ends the task or the process; without a hook it is printed to standard error and the process exits with code 1. <!-- test: entries_a_report_prints_its_message_and_one_line_for_each_frame, c_link_without_a_handler_the_report_goes_to_standard_error_and_the_process_exits_with_1 -->
 * `Poll` clears the context's `poll` word and waits while a stop is in progress; the host counts the program's task as a mutator from before its code runs until it returns, and a thread that is not a mutator stops the world with `stop_world`, which asks each joined context to poll and waits for them. <!-- test: gc_polls_a_loop_with_no_call_is_stopped_before_it_ends, gc_polls_a_stopped_loop_goes_on_and_ends_with_its_result, gc_polls_a_stop_with_no_running_program_does_not_wait -->
 * A collection asked for by an allocation, or by torture, runs at the next poll of the task that made the request, with every other mutator parked; its roots are the globals, the result and failure cells of the entry, and the frames of each parked stack, walked by the frame-pointer chain from the return address of the call into the runtime to the first return address with no descriptor. <!-- test: collect_a_walk_marks_the_slots_of_each_frame_in_the_map_and_stops_at_the_first_return_address_that_is_not, collect_a_global_root_is_marked_through_its_slots, gc_maps_a_program_that_holds_references_in_every_kind_of_frame_prints_what_it_prints_without_collection -->
-* A program ends with the same output and fault when a collection follows every allocation as when none does, for every program and test block of the corpus, the standard tests and the reference. <!-- test: gc_gate_every_corpus_program_ends_as_it_does_when_every_allocation_is_followed_by_a_collection, gc_gate_every_block_of_std_tests_ends_as_it_does_when_every_allocation_is_followed_by_a_collection, gc_gate_every_runnable_block_of_the_reference_ends_as_it_does_when_every_allocation_is_followed_by_a_collection -->
+* A program ends with the same output and fault when a collection follows every allocation as when none does, for every program and test block of the corpus and the standard tests. <!-- test: gc_gate_every_corpus_program_ends_as_it_does_when_every_allocation_is_followed_by_a_collection, gc_gate_every_block_of_std_tests_ends_as_it_does_when_every_allocation_is_followed_by_a_collection -->
 * A program that allocates more than 100 times the heap limit and keeps a live structure runs to its end with the same output, and the heap never passes its limit. <!-- test: gc_gate_a_program_that_allocates_a_hundred_times_the_heap_limit_keeps_its_live_structure -->
 * A collection empties the region of each mutator, so the next allocation takes a new one. <!-- test: collect_the_regions_of_the_mutators_are_emptied -->
 * A C host makes a runtime from the byte forms of the type table and fault table with `mote_runtime_new`, which refuses tables that do not read, attaches a context with `mote_runtime_attach`, and sets the fault handler with `mote_runtime_on_fault`. <!-- test: c_link_a_message_from_the_program_is_a_raised_fault_without_a_site, entries_a_runtime_is_refused_for_tables_that_do_not_read -->
@@ -627,14 +627,7 @@ Shape (size 24)            I64 I64 I64
 * `Defer` takes the box that holds the resource and the address of the close thunk; `Undefer` takes nothing; `ScopeEndError` takes the token and answers a `String` of the fault message, or null when the scope was clean. <!-- test: a_with_is_recorded_with_its_box_and_closer_and_forgotten_at_its_end -->
 * `NativeBlocking` takes the address of the thunk of a `@blocking` external function, its argument block and the block's length in words, parks the calling task while a helper thread runs the thunk over a copy of the block, and copies the block back when it returns, so a task waiting in an external library holds no worker and does not delay a collection. <!-- test: core_net_the_tests_of_the_library_pass -->
 
-### Task gate
-
-* Every program of the groups `cancel`, `channels`, `deadlock`, `ports`, `streams`, `sync`, `tasks` and `timed`, and every `test` block of `std/tests/sync.mote` and `std/tests/tasks.mote`, shows one result under 1000 seeds, and it is the recorded one. <!-- test: aot_seeds_every_task_program_shows_one_result_under_every_seed, aot_seeds_every_task_block_of_std_tests_shows_one_result_under_every_seed -->
-* No program is schedule dependent, so none is left out of the comparison. <!-- test: aot_seeds_every_task_program_shows_one_result_under_every_seed -->
-* A program whose result depends on the schedule shows more than one result under the seeds, and one seed repeats its result. <!-- test: aot_seeds_a_racing_program_shows_both_orders_and_a_seed_repeats -->
 * A program in which every task waits ends in a `Deadlock` fault with the scheduler's report and no span, on both backends. <!-- test: differential_deadlock_the_compiled_code_shows_the_recorded_results, differential_deadlock_the_compiled_code_shows_the_recorded_results -->
-* A seeded run feeds the ports from a task of the scheduler at the times of the feeds on its virtual clock, and an open port is no source outside the scheduler, so the clock moves while one is open. <!-- test: aot_seeds_every_task_program_shows_one_result_under_every_seed -->
-* A feed to a port that is not open at its time is dropped. <!-- test: aot_seeds_every_task_program_shows_one_result_under_every_seed -->
 
 ### Channel runtime
 
@@ -744,7 +737,7 @@ Shape (size 24)            I64 I64 I64
 * `compile_object` writes a relocatable x86-64 ELF file of position-independent code. <!-- test: object_is_a_relocatable_x86_64_elf_file_that_defines_the_run_function_and_the_tables, object_the_code_in_the_file_is_position_independent -->
 * The file defines `mote_run`, which runs start-up and then the entry, and `mote_tables`; an entry that returns a `Result` also defines `mote_failure`, the two words of the run state. <!-- test: object_is_a_relocatable_x86_64_elf_file_that_defines_the_run_function_and_the_tables, object_an_entry_that_returns_an_err_defines_the_failure_cell -->
 * The symbols the file leaves undefined are the entries of the runtime and the helpers of compiled code. <!-- test: object_the_symbols_it_does_not_define_are_the_runtime_entries_and_helpers -->
-* `mote_tables` is nineteen words: the address and the byte length of the type table, of the fault table and of the code table, then the address of the code table's array of address words and its number of words, then the address and byte length of the meta table and of the link table, then the address of the failure cell and of the native slots, each 0 when the program has none, then the address of the array of init functions of the libraries linked in and its number of words, then the address and byte length of the debug table, then a flags word (`1` when single-threaded); new words go at the end. <!-- test: object_the_directory_leads_to_a_type_table_that_reads_back, object_the_directory_leads_to_a_fault_table_with_a_site_for_each_check, object_the_code_table_places_each_function_by_a_relocation_and_keeps_its_sites_inside_the_function, object_tables_the_directory_points_at_the_failure_cell_only_when_the_entry_returns_a_result -->
+* `mote_tables` is eighteen words: the address and the byte length of the type table, of the fault table and of the code table, then the address of the code table's array of address words and its number of words, then the address and byte length of the meta table and of the link table, then the address of the failure cell and of the native slots, each 0 when the program has none, then the address of the array of init functions of the libraries linked in and its number of words, then the address and byte length of the debug table; new words go at the end. <!-- test: object_the_directory_leads_to_a_type_table_that_reads_back, object_the_directory_leads_to_a_fault_table_with_a_site_for_each_check, object_the_code_table_places_each_function_by_a_relocation_and_keeps_its_sites_inside_the_function, object_tables_the_directory_points_at_the_failure_cell_only_when_the_entry_returns_a_result -->
 * The meta table of the file reads back equal to the program's: how each type is shown and its described entries. <!-- test: object_tables_the_meta_table_reads_back_equal_to_the_programs -->
 * The link table of the file lists the libraries and functions of the program with the file to open for each library, and the function slots are a word for each function. <!-- test: object_tables_the_link_table_carries_the_libraries_functions_and_files -->
 * The type table of the file reads back equal to the program's. <!-- test: object_the_directory_leads_to_a_type_table_that_reads_back -->
@@ -755,7 +748,6 @@ Shape (size 24)            I64 I64 I64
 * The debug table of the file names each function of the code table, places its code by offset and places each check. <!-- test: object_tables_the_debug_table_names_each_function_and_places_its_code_and_its_checks -->
 * The file also holds DWARF line tables: a sequence for each function, started by a relocation to the function's symbol, with the rows of the debug table. <!-- test: object_the_line_table_has_a_sequence_for_each_function_placed_by_a_relocation_with_the_rows_of_the_debug_table -->
 * The runtime finds the function and the place of a return address through the code map, and a fault lists them for each caller, innermost first, as `  in <function> (<file>:<line>)`. <!-- test: aot_backtrace_a_fault_names_the_check_and_each_function_with_its_line, run_tests_the_compiled_backend_lists_each_function_of_the_stack_with_its_line -->
-* A JIT run with `MOTE_PERF_MAP=1` writes `/tmp/perf-<pid>.map`, a line of start, size and name for each function, for `perf`. <!-- test: jit_the_perf_map_lists_each_function_with_its_start_size_and_name -->
 
 ## Executables
 
@@ -787,6 +779,9 @@ Shape (size 24)            I64 I64 I64
 | `NullablePointer` | `I64` | both |
 | `PortEnd` | `I64` | parameter |
 | `FixedArray` | `I64` `I64` | parameter |
+| `StructRef` | `I64` | parameter |
+| `Callback` | `I64` | both |
+| `StructVal` | none | both |
 <!-- /table -->
 
 * A signed integer widens by sign and an unsigned one by zero. <!-- test: only_signed_integers_widen_by_sign -->
@@ -802,7 +797,7 @@ Shape (size 24)            I64 I64 I64
 * An `Array` parameter is the address of the first element, then the length; the heap does not move, so the address holds for the call. <!-- test: differential_natives_strings_and_arrays_cross_by_copy_and_by_pointer -->
 * A `Pointer` result of NULL is the `NullPointer` fault; a `Pointer<T>?` result of NULL is none, and none goes in as NULL. <!-- test: differential_natives_a_null_pointer_result_is_a_fault, differential_natives_a_pointer_is_an_address_and_a_nullable_one_may_be_null -->
 * A `var` parameter is passed as a pointer to a temporary that holds the value, and the value in the temporary is the final value of the variable after the call. <!-- test: differential_natives_a_var_parameter_is_passed_by_pointer_and_copied_back -->
-* A call of a `@blocking` external function runs on a helper thread while the caller waits; any other call runs on the calling thread. <!-- test: differential_natives_a_blocking_call_runs_on_another_thread, differential_natives_numbers_cross_the_same_on_a_helper_thread -->
+* A call of a `@blocking` external function runs on a helper thread when called from a scheduler task and inline on an OS thread; any other call runs on the calling thread. <!-- test: differential_natives_a_blocking_call_runs_on_another_thread, differential_natives_numbers_cross_the_same_on_a_helper_thread -->
 * An external function used as a value is called through the function that wraps it. <!-- test: differential_natives_a_native_is_a_function_value -->
 * Before `main` the loader opens each library of the link table, writes the address of each function into a table the code calls through, and calls the optional `void mote_init(const MoteHost *)` of each library once. <!-- test: differential_natives_the_library_is_given_the_host_table_before_main -->
 * In an executable, a library whose archive is linked has its functions in the slots as relocations to its symbols and is not opened; its optional `mote_init_<name>` is a weak symbol in the array the directory leads to, and the runtime calls the ones that resolved before `main`. <!-- test: object_tables_a_library_linked_in_has_its_symbols_in_the_slots_and_a_weak_init, aot_static_a_linked_library_gets_its_init_before_main, aot_static_a_program_whose_libraries_ship_an_archive_runs_without_the_shared_library -->
@@ -811,7 +806,7 @@ Shape (size 24)            I64 I64 I64
 ## Ports
 
 * `MoteHost`, `MotePort`, the `PUSH_*` results and the `WAIT_*` values are defined in `mote_abi` (`host.rs`); a Rust external library depends on `mote-abi` for them. <!-- test: the_table_is_four_words_with_its_size_first, push_results_are_stable, wait_values_are_stable -->
-* `abi/mote.h` is the C header of the table, generated by `mote_abi::host_header` from the same list; a test compares the file with the text (`MOTE_BLESS=1` rewrites it) and compiles a C file that asserts the size and offset of each field. <!-- test: host_header_file_is_the_generated_text, host_header_compiles_and_matches_the_layout_of_the_table -->
+* `abi/mote.h` is the C header of the table, generated by `mote_abi::host_header` from the same list; a test compares the file with the text (`MOTE_UPDATE_SNAPSHOTS=1` rewrites it) and compiles a C file that asserts the size and offset of each field. <!-- test: host_header_file_is_the_generated_text, host_header_compiles_and_matches_the_layout_of_the_table -->
 
 <!-- test: the_table_is_four_words_with_its_size_first -->
 | `MoteHost` field | C type | Meaning |

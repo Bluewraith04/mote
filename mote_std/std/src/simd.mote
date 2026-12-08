@@ -1,0 +1,536 @@
+// Portable 128-bit SIMD vector operations (`v128`).
+
+import std.mem.Buffer
+
+/// 4x 32-bit floating-point SIMD vector.
+extend F32x4 {
+    pub fn splat(x: Float32) -> F32x4 { return @__simd_splat<F32x4, Float32>(x) }
+    pub fn zero() -> F32x4 { return F32x4.splat(0.0 as Float32) }
+    pub fn new(a: Float32, b: Float32, c: Float32, d: Float32) -> F32x4 {
+        return F32x4.zero().replace(0, a).replace(1, b).replace(2, c).replace(3, d)
+    }
+    pub fn load_ptr(ptr: Pointer<Float32>, index: Int = 0) -> F32x4 { return @__simd_load_ptr<F32x4, Float32>(ptr, index) }
+    pub fn store_ptr(self, ptr: Pointer<Float32>, index: Int = 0) { @__simd_store_ptr<F32x4, Float32>(ptr, index, self) }
+    pub fn load_array(xs: [Float32], index: Int = 0) -> F32x4 { return @__simd_load_array<F32x4, Float32>(xs, index) }
+    pub fn store_array(self, var xs: [Float32], index: Int = 0) { @__simd_store_array<F32x4, Float32>(xs, index, self) }
+    pub fn load_buffer(buf: Buffer<Float32>, index: Int = 0) -> F32x4 {
+        let p = buf.as_ptr()
+        if index < 0 || index + 4 > buf.len() { @__index_out_of_range() }
+        return F32x4.load_ptr(p, index)
+    }
+    pub fn store_buffer(self, var buf: Buffer<Float32>, index: Int = 0) {
+        let p = buf.as_ptr()
+        if index < 0 || index + 4 > buf.len() { @__index_out_of_range() }
+        self.store_ptr(p, index)
+    }
+    pub fn to_array(self) -> [Float32] {
+        var out: [Float32] = [0.0 as Float32; 4]
+        self.store_array(out, 0)
+        return out
+    }
+    pub fn extract(self, lane: Int) -> Float32 { return @__simd_extract<F32x4, Float32>(self, lane) }
+    pub fn replace(self, lane: Int, val: Float32) -> F32x4 { return @__simd_replace<F32x4, Float32>(self, lane, val) }
+    pub fn __add__(self, other: F32x4) -> F32x4 { return @__simd_add<F32x4>(self, other) }
+    pub fn __sub__(self, other: F32x4) -> F32x4 { return @__simd_sub<F32x4>(self, other) }
+    pub fn __mul__(self, other: F32x4) -> F32x4 { return @__simd_mul<F32x4>(self, other) }
+    pub fn __div__(self, other: F32x4) -> F32x4 { return @__simd_div<F32x4>(self, other) }
+    pub fn __neg__(self) -> F32x4 { return @__simd_neg<F32x4>(self) }
+    pub fn __bit_and__(self, other: F32x4) -> F32x4 { return @__simd_bitand<F32x4>(self, other) }
+    pub fn __bit_or__(self, other: F32x4) -> F32x4 { return @__simd_bitor<F32x4>(self, other) }
+    pub fn __bit_xor__(self, other: F32x4) -> F32x4 { return @__simd_bitxor<F32x4>(self, other) }
+    pub fn __bit_not__(self) -> F32x4 { return @__simd_bitnot<F32x4>(self) }
+    pub fn fma(self, b: F32x4, c: F32x4) -> F32x4 { return @__simd_fma<F32x4>(self, b, c) }
+    pub fn abs(self) -> F32x4 { return @__simd_abs<F32x4>(self) }
+    pub fn sqrt(self) -> F32x4 { return @__simd_sqrt<F32x4>(self) }
+    pub fn min(self, other: F32x4) -> F32x4 { return @__simd_min<F32x4>(self, other) }
+    pub fn max(self, other: F32x4) -> F32x4 { return @__simd_max<F32x4>(self, other) }
+    pub fn eq(self, other: F32x4) -> F32x4 { return @__simd_eq<F32x4>(self, other) }
+    pub fn lt(self, other: F32x4) -> F32x4 { return @__simd_lt<F32x4>(self, other) }
+    pub fn le(self, other: F32x4) -> F32x4 { return @__simd_le<F32x4>(self, other) }
+    pub fn gt(self, other: F32x4) -> F32x4 { return @__simd_gt<F32x4>(self, other) }
+    pub fn ge(self, other: F32x4) -> F32x4 { return @__simd_ge<F32x4>(self, other) }
+    pub fn select(mask: F32x4, if_true: F32x4, if_false: F32x4) -> F32x4 { return @__simd_select<F32x4>(mask, if_true, if_false) }
+    pub fn sum(self) -> Float32 { return @__simd_sum<F32x4, Float32>(self) }
+    pub fn min_lane(self) -> Float32 { return @__simd_min_lane<F32x4, Float32>(self) }
+    pub fn max_lane(self) -> Float32 { return @__simd_max_lane<F32x4, Float32>(self) }
+}
+
+/// 2x 64-bit floating-point SIMD vector.
+extend F64x2 {
+    pub fn splat(x: Float) -> F64x2 { return @__simd_splat<F64x2, Float>(x) }
+    pub fn zero() -> F64x2 { return F64x2.splat(0.0) }
+    pub fn new(a: Float, b: Float) -> F64x2 { return F64x2.zero().replace(0, a).replace(1, b) }
+    pub fn load_ptr(ptr: Pointer<Float>, index: Int = 0) -> F64x2 { return @__simd_load_ptr<F64x2, Float>(ptr, index) }
+    pub fn store_ptr(self, ptr: Pointer<Float>, index: Int = 0) { @__simd_store_ptr<F64x2, Float>(ptr, index, self) }
+    pub fn load_array(xs: [Float], index: Int = 0) -> F64x2 { return @__simd_load_array<F64x2, Float>(xs, index) }
+    pub fn store_array(self, var xs: [Float], index: Int = 0) { @__simd_store_array<F64x2, Float>(xs, index, self) }
+    pub fn load_buffer(buf: Buffer<Float>, index: Int = 0) -> F64x2 {
+        let p = buf.as_ptr()
+        if index < 0 || index + 2 > buf.len() { @__index_out_of_range() }
+        return F64x2.load_ptr(p, index)
+    }
+    pub fn store_buffer(self, var buf: Buffer<Float>, index: Int = 0) {
+        let p = buf.as_ptr()
+        if index < 0 || index + 2 > buf.len() { @__index_out_of_range() }
+        self.store_ptr(p, index)
+    }
+    pub fn to_array(self) -> [Float] {
+        var out: [Float] = [0.0; 2]
+        self.store_array(out, 0)
+        return out
+    }
+    pub fn extract(self, lane: Int) -> Float { return @__simd_extract<F64x2, Float>(self, lane) }
+    pub fn replace(self, lane: Int, val: Float) -> F64x2 { return @__simd_replace<F64x2, Float>(self, lane, val) }
+    pub fn __add__(self, other: F64x2) -> F64x2 { return @__simd_add<F64x2>(self, other) }
+    pub fn __sub__(self, other: F64x2) -> F64x2 { return @__simd_sub<F64x2>(self, other) }
+    pub fn __mul__(self, other: F64x2) -> F64x2 { return @__simd_mul<F64x2>(self, other) }
+    pub fn __div__(self, other: F64x2) -> F64x2 { return @__simd_div<F64x2>(self, other) }
+    pub fn __neg__(self) -> F64x2 { return @__simd_neg<F64x2>(self) }
+    pub fn __bit_and__(self, other: F64x2) -> F64x2 { return @__simd_bitand<F64x2>(self, other) }
+    pub fn __bit_or__(self, other: F64x2) -> F64x2 { return @__simd_bitor<F64x2>(self, other) }
+    pub fn __bit_xor__(self, other: F64x2) -> F64x2 { return @__simd_bitxor<F64x2>(self, other) }
+    pub fn __bit_not__(self) -> F64x2 { return @__simd_bitnot<F64x2>(self) }
+    pub fn fma(self, b: F64x2, c: F64x2) -> F64x2 { return @__simd_fma<F64x2>(self, b, c) }
+    pub fn abs(self) -> F64x2 { return @__simd_abs<F64x2>(self) }
+    pub fn sqrt(self) -> F64x2 { return @__simd_sqrt<F64x2>(self) }
+    pub fn min(self, other: F64x2) -> F64x2 { return @__simd_min<F64x2>(self, other) }
+    pub fn max(self, other: F64x2) -> F64x2 { return @__simd_max<F64x2>(self, other) }
+    pub fn eq(self, other: F64x2) -> F64x2 { return @__simd_eq<F64x2>(self, other) }
+    pub fn lt(self, other: F64x2) -> F64x2 { return @__simd_lt<F64x2>(self, other) }
+    pub fn le(self, other: F64x2) -> F64x2 { return @__simd_le<F64x2>(self, other) }
+    pub fn gt(self, other: F64x2) -> F64x2 { return @__simd_gt<F64x2>(self, other) }
+    pub fn ge(self, other: F64x2) -> F64x2 { return @__simd_ge<F64x2>(self, other) }
+    pub fn select(mask: F64x2, if_true: F64x2, if_false: F64x2) -> F64x2 { return @__simd_select<F64x2>(mask, if_true, if_false) }
+    pub fn sum(self) -> Float { return @__simd_sum<F64x2, Float>(self) }
+    pub fn min_lane(self) -> Float { return @__simd_min_lane<F64x2, Float>(self) }
+    pub fn max_lane(self) -> Float { return @__simd_max_lane<F64x2, Float>(self) }
+}
+
+/// 4x 32-bit signed integer SIMD vector.
+extend I32x4 {
+    pub fn splat(x: Int32) -> I32x4 { return @__simd_splat<I32x4, Int32>(x) }
+    pub fn zero() -> I32x4 { return I32x4.splat(0 as Int32) }
+    pub fn new(a: Int32, b: Int32, c: Int32, d: Int32) -> I32x4 {
+        return I32x4.zero().replace(0, a).replace(1, b).replace(2, c).replace(3, d)
+    }
+    pub fn load_ptr(ptr: Pointer<Int32>, index: Int = 0) -> I32x4 { return @__simd_load_ptr<I32x4, Int32>(ptr, index) }
+    pub fn store_ptr(self, ptr: Pointer<Int32>, index: Int = 0) { @__simd_store_ptr<I32x4, Int32>(ptr, index, self) }
+    pub fn load_array(xs: [Int32], index: Int = 0) -> I32x4 { return @__simd_load_array<I32x4, Int32>(xs, index) }
+    pub fn store_array(self, var xs: [Int32], index: Int = 0) { @__simd_store_array<I32x4, Int32>(xs, index, self) }
+    pub fn load_buffer(buf: Buffer<Int32>, index: Int = 0) -> I32x4 {
+        let p = buf.as_ptr()
+        if index < 0 || index + 4 > buf.len() { @__index_out_of_range() }
+        return I32x4.load_ptr(p, index)
+    }
+    pub fn store_buffer(self, var buf: Buffer<Int32>, index: Int = 0) {
+        let p = buf.as_ptr()
+        if index < 0 || index + 4 > buf.len() { @__index_out_of_range() }
+        self.store_ptr(p, index)
+    }
+    pub fn to_array(self) -> [Int32] {
+        var out: [Int32] = [0 as Int32; 4]
+        self.store_array(out, 0)
+        return out
+    }
+    pub fn extract(self, lane: Int) -> Int32 { return @__simd_extract<I32x4, Int32>(self, lane) }
+    pub fn replace(self, lane: Int, val: Int32) -> I32x4 { return @__simd_replace<I32x4, Int32>(self, lane, val) }
+    pub fn __add__(self, other: I32x4) -> I32x4 { return @__simd_add<I32x4>(self, other) }
+    pub fn __sub__(self, other: I32x4) -> I32x4 { return @__simd_sub<I32x4>(self, other) }
+    pub fn __mul__(self, other: I32x4) -> I32x4 { return @__simd_mul<I32x4>(self, other) }
+    pub fn __neg__(self) -> I32x4 { return @__simd_neg<I32x4>(self) }
+    pub fn __bit_and__(self, other: I32x4) -> I32x4 { return @__simd_bitand<I32x4>(self, other) }
+    pub fn __bit_or__(self, other: I32x4) -> I32x4 { return @__simd_bitor<I32x4>(self, other) }
+    pub fn __bit_xor__(self, other: I32x4) -> I32x4 { return @__simd_bitxor<I32x4>(self, other) }
+    pub fn __bit_not__(self) -> I32x4 { return @__simd_bitnot<I32x4>(self) }
+    pub fn abs(self) -> I32x4 { return @__simd_abs<I32x4>(self) }
+    pub fn min(self, other: I32x4) -> I32x4 { return @__simd_min<I32x4>(self, other) }
+    pub fn max(self, other: I32x4) -> I32x4 { return @__simd_max<I32x4>(self, other) }
+    pub fn eq(self, other: I32x4) -> I32x4 { return @__simd_eq<I32x4>(self, other) }
+    pub fn lt(self, other: I32x4) -> I32x4 { return @__simd_lt<I32x4>(self, other) }
+    pub fn le(self, other: I32x4) -> I32x4 { return @__simd_le<I32x4>(self, other) }
+    pub fn gt(self, other: I32x4) -> I32x4 { return @__simd_gt<I32x4>(self, other) }
+    pub fn ge(self, other: I32x4) -> I32x4 { return @__simd_ge<I32x4>(self, other) }
+    pub fn select(mask: I32x4, if_true: I32x4, if_false: I32x4) -> I32x4 { return @__simd_select<I32x4>(mask, if_true, if_false) }
+    pub fn sum(self) -> Int32 { return @__simd_sum<I32x4, Int32>(self) }
+    pub fn min_lane(self) -> Int32 { return @__simd_min_lane<I32x4, Int32>(self) }
+    pub fn max_lane(self) -> Int32 { return @__simd_max_lane<I32x4, Int32>(self) }
+}
+
+/// 2x 64-bit signed integer SIMD vector.
+extend I64x2 {
+    pub fn splat(x: Int) -> I64x2 { return @__simd_splat<I64x2, Int>(x) }
+    pub fn zero() -> I64x2 { return I64x2.splat(0) }
+    pub fn new(a: Int, b: Int) -> I64x2 { return I64x2.zero().replace(0, a).replace(1, b) }
+    pub fn load_ptr(ptr: Pointer<Int>, index: Int = 0) -> I64x2 { return @__simd_load_ptr<I64x2, Int>(ptr, index) }
+    pub fn store_ptr(self, ptr: Pointer<Int>, index: Int = 0) { @__simd_store_ptr<I64x2, Int>(ptr, index, self) }
+    pub fn load_array(xs: [Int], index: Int = 0) -> I64x2 { return @__simd_load_array<I64x2, Int>(xs, index) }
+    pub fn store_array(self, var xs: [Int], index: Int = 0) { @__simd_store_array<I64x2, Int>(xs, index, self) }
+    pub fn load_buffer(buf: Buffer<Int>, index: Int = 0) -> I64x2 {
+        let p = buf.as_ptr()
+        if index < 0 || index + 2 > buf.len() { @__index_out_of_range() }
+        return I64x2.load_ptr(p, index)
+    }
+    pub fn store_buffer(self, var buf: Buffer<Int>, index: Int = 0) {
+        let p = buf.as_ptr()
+        if index < 0 || index + 2 > buf.len() { @__index_out_of_range() }
+        self.store_ptr(p, index)
+    }
+    pub fn to_array(self) -> [Int] {
+        var out: [Int] = [0; 2]
+        self.store_array(out, 0)
+        return out
+    }
+    pub fn extract(self, lane: Int) -> Int { return @__simd_extract<I64x2, Int>(self, lane) }
+    pub fn replace(self, lane: Int, val: Int) -> I64x2 { return @__simd_replace<I64x2, Int>(self, lane, val) }
+    pub fn __add__(self, other: I64x2) -> I64x2 { return @__simd_add<I64x2>(self, other) }
+    pub fn __sub__(self, other: I64x2) -> I64x2 { return @__simd_sub<I64x2>(self, other) }
+    pub fn __mul__(self, other: I64x2) -> I64x2 { return @__simd_mul<I64x2>(self, other) }
+    pub fn __neg__(self) -> I64x2 { return @__simd_neg<I64x2>(self) }
+    pub fn __bit_and__(self, other: I64x2) -> I64x2 { return @__simd_bitand<I64x2>(self, other) }
+    pub fn __bit_or__(self, other: I64x2) -> I64x2 { return @__simd_bitor<I64x2>(self, other) }
+    pub fn __bit_xor__(self, other: I64x2) -> I64x2 { return @__simd_bitxor<I64x2>(self, other) }
+    pub fn __bit_not__(self) -> I64x2 { return @__simd_bitnot<I64x2>(self) }
+    pub fn abs(self) -> I64x2 { return @__simd_abs<I64x2>(self) }
+    pub fn min(self, other: I64x2) -> I64x2 { return @__simd_min<I64x2>(self, other) }
+    pub fn max(self, other: I64x2) -> I64x2 { return @__simd_max<I64x2>(self, other) }
+    pub fn eq(self, other: I64x2) -> I64x2 { return @__simd_eq<I64x2>(self, other) }
+    pub fn lt(self, other: I64x2) -> I64x2 { return @__simd_lt<I64x2>(self, other) }
+    pub fn le(self, other: I64x2) -> I64x2 { return @__simd_le<I64x2>(self, other) }
+    pub fn gt(self, other: I64x2) -> I64x2 { return @__simd_gt<I64x2>(self, other) }
+    pub fn ge(self, other: I64x2) -> I64x2 { return @__simd_ge<I64x2>(self, other) }
+    pub fn select(mask: I64x2, if_true: I64x2, if_false: I64x2) -> I64x2 { return @__simd_select<I64x2>(mask, if_true, if_false) }
+    pub fn sum(self) -> Int { return @__simd_sum<I64x2, Int>(self) }
+    pub fn min_lane(self) -> Int { return @__simd_min_lane<I64x2, Int>(self) }
+    pub fn max_lane(self) -> Int { return @__simd_max_lane<I64x2, Int>(self) }
+}
+
+/// 8x 16-bit signed integer SIMD vector.
+extend I16x8 {
+    pub fn splat(x: Int16) -> I16x8 { return @__simd_splat<I16x8, Int16>(x) }
+    pub fn zero() -> I16x8 { return I16x8.splat(0 as Int16) }
+    pub fn load_ptr(ptr: Pointer<Int16>, index: Int = 0) -> I16x8 { return @__simd_load_ptr<I16x8, Int16>(ptr, index) }
+    pub fn store_ptr(self, ptr: Pointer<Int16>, index: Int = 0) { @__simd_store_ptr<I16x8, Int16>(ptr, index, self) }
+    pub fn load_array(xs: [Int16], index: Int = 0) -> I16x8 { return @__simd_load_array<I16x8, Int16>(xs, index) }
+    pub fn store_array(self, var xs: [Int16], index: Int = 0) { @__simd_store_array<I16x8, Int16>(xs, index, self) }
+    pub fn load_buffer(buf: Buffer<Int16>, index: Int = 0) -> I16x8 {
+        let p = buf.as_ptr()
+        if index < 0 || index + 8 > buf.len() { @__index_out_of_range() }
+        return I16x8.load_ptr(p, index)
+    }
+    pub fn store_buffer(self, var buf: Buffer<Int16>, index: Int = 0) {
+        let p = buf.as_ptr()
+        if index < 0 || index + 8 > buf.len() { @__index_out_of_range() }
+        self.store_ptr(p, index)
+    }
+    pub fn to_array(self) -> [Int16] {
+        var out: [Int16] = [0 as Int16; 8]
+        self.store_array(out, 0)
+        return out
+    }
+    pub fn extract(self, lane: Int) -> Int16 { return @__simd_extract<I16x8, Int16>(self, lane) }
+    pub fn replace(self, lane: Int, val: Int16) -> I16x8 { return @__simd_replace<I16x8, Int16>(self, lane, val) }
+    pub fn __add__(self, other: I16x8) -> I16x8 { return @__simd_add<I16x8>(self, other) }
+    pub fn __sub__(self, other: I16x8) -> I16x8 { return @__simd_sub<I16x8>(self, other) }
+    pub fn __mul__(self, other: I16x8) -> I16x8 { return @__simd_mul<I16x8>(self, other) }
+    pub fn __neg__(self) -> I16x8 { return @__simd_neg<I16x8>(self) }
+    pub fn __bit_and__(self, other: I16x8) -> I16x8 { return @__simd_bitand<I16x8>(self, other) }
+    pub fn __bit_or__(self, other: I16x8) -> I16x8 { return @__simd_bitor<I16x8>(self, other) }
+    pub fn __bit_xor__(self, other: I16x8) -> I16x8 { return @__simd_bitxor<I16x8>(self, other) }
+    pub fn __bit_not__(self) -> I16x8 { return @__simd_bitnot<I16x8>(self) }
+    pub fn abs(self) -> I16x8 { return @__simd_abs<I16x8>(self) }
+    pub fn min(self, other: I16x8) -> I16x8 { return @__simd_min<I16x8>(self, other) }
+    pub fn max(self, other: I16x8) -> I16x8 { return @__simd_max<I16x8>(self, other) }
+    pub fn eq(self, other: I16x8) -> I16x8 { return @__simd_eq<I16x8>(self, other) }
+    pub fn lt(self, other: I16x8) -> I16x8 { return @__simd_lt<I16x8>(self, other) }
+    pub fn le(self, other: I16x8) -> I16x8 { return @__simd_le<I16x8>(self, other) }
+    pub fn gt(self, other: I16x8) -> I16x8 { return @__simd_gt<I16x8>(self, other) }
+    pub fn ge(self, other: I16x8) -> I16x8 { return @__simd_ge<I16x8>(self, other) }
+    pub fn select(mask: I16x8, if_true: I16x8, if_false: I16x8) -> I16x8 { return @__simd_select<I16x8>(mask, if_true, if_false) }
+    pub fn sum(self) -> Int16 { return @__simd_sum<I16x8, Int16>(self) }
+    pub fn min_lane(self) -> Int16 { return @__simd_min_lane<I16x8, Int16>(self) }
+    pub fn max_lane(self) -> Int16 { return @__simd_max_lane<I16x8, Int16>(self) }
+}
+
+/// 16x 8-bit signed integer SIMD vector.
+extend I8x16 {
+    pub fn splat(x: Int8) -> I8x16 { return @__simd_splat<I8x16, Int8>(x) }
+    pub fn zero() -> I8x16 { return I8x16.splat(0 as Int8) }
+    pub fn load_ptr(ptr: Pointer<Int8>, index: Int = 0) -> I8x16 { return @__simd_load_ptr<I8x16, Int8>(ptr, index) }
+    pub fn store_ptr(self, ptr: Pointer<Int8>, index: Int = 0) { @__simd_store_ptr<I8x16, Int8>(ptr, index, self) }
+    pub fn load_array(xs: [Int8], index: Int = 0) -> I8x16 { return @__simd_load_array<I8x16, Int8>(xs, index) }
+    pub fn store_array(self, var xs: [Int8], index: Int = 0) { @__simd_store_array<I8x16, Int8>(xs, index, self) }
+    pub fn load_buffer(buf: Buffer<Int8>, index: Int = 0) -> I8x16 {
+        let p = buf.as_ptr()
+        if index < 0 || index + 16 > buf.len() { @__index_out_of_range() }
+        return I8x16.load_ptr(p, index)
+    }
+    pub fn store_buffer(self, var buf: Buffer<Int8>, index: Int = 0) {
+        let p = buf.as_ptr()
+        if index < 0 || index + 16 > buf.len() { @__index_out_of_range() }
+        self.store_ptr(p, index)
+    }
+    pub fn to_array(self) -> [Int8] {
+        var out: [Int8] = [0 as Int8; 16]
+        self.store_array(out, 0)
+        return out
+    }
+    pub fn extract(self, lane: Int) -> Int8 { return @__simd_extract<I8x16, Int8>(self, lane) }
+    pub fn replace(self, lane: Int, val: Int8) -> I8x16 { return @__simd_replace<I8x16, Int8>(self, lane, val) }
+    pub fn __add__(self, other: I8x16) -> I8x16 { return @__simd_add<I8x16>(self, other) }
+    pub fn __sub__(self, other: I8x16) -> I8x16 { return @__simd_sub<I8x16>(self, other) }
+    pub fn __neg__(self) -> I8x16 { return @__simd_neg<I8x16>(self) }
+    pub fn __bit_and__(self, other: I8x16) -> I8x16 { return @__simd_bitand<I8x16>(self, other) }
+    pub fn __bit_or__(self, other: I8x16) -> I8x16 { return @__simd_bitor<I8x16>(self, other) }
+    pub fn __bit_xor__(self, other: I8x16) -> I8x16 { return @__simd_bitxor<I8x16>(self, other) }
+    pub fn __bit_not__(self) -> I8x16 { return @__simd_bitnot<I8x16>(self) }
+    pub fn abs(self) -> I8x16 { return @__simd_abs<I8x16>(self) }
+    pub fn min(self, other: I8x16) -> I8x16 { return @__simd_min<I8x16>(self, other) }
+    pub fn max(self, other: I8x16) -> I8x16 { return @__simd_max<I8x16>(self, other) }
+    pub fn eq(self, other: I8x16) -> I8x16 { return @__simd_eq<I8x16>(self, other) }
+    pub fn lt(self, other: I8x16) -> I8x16 { return @__simd_lt<I8x16>(self, other) }
+    pub fn le(self, other: I8x16) -> I8x16 { return @__simd_le<I8x16>(self, other) }
+    pub fn gt(self, other: I8x16) -> I8x16 { return @__simd_gt<I8x16>(self, other) }
+    pub fn ge(self, other: I8x16) -> I8x16 { return @__simd_ge<I8x16>(self, other) }
+    pub fn select(mask: I8x16, if_true: I8x16, if_false: I8x16) -> I8x16 { return @__simd_select<I8x16>(mask, if_true, if_false) }
+    pub fn sum(self) -> Int8 { return @__simd_sum<I8x16, Int8>(self) }
+    pub fn min_lane(self) -> Int8 { return @__simd_min_lane<I8x16, Int8>(self) }
+    pub fn max_lane(self) -> Int8 { return @__simd_max_lane<I8x16, Int8>(self) }
+}
+
+// Bulk 128-bit SIMD array operations with automatic chunking and scalar tail.
+
+pub fn add_f32(a: [Float32], b: [Float32], var out: [Float32]) {
+    let n = a.len()
+    if b.len() != n || out.len() != n { @fault("simd array lengths must match") }
+    var i = 0
+    while i + 4 <= n {
+        (F32x4.load_array(a, i) + F32x4.load_array(b, i)).store_array(out, i)
+        i += 4
+    }
+    while i < n {
+        out[i] = a[i] + b[i]
+        i += 1
+    }
+}
+
+pub fn sub_f32(a: [Float32], b: [Float32], var out: [Float32]) {
+    let n = a.len()
+    if b.len() != n || out.len() != n { @fault("simd array lengths must match") }
+    var i = 0
+    while i + 4 <= n {
+        (F32x4.load_array(a, i) - F32x4.load_array(b, i)).store_array(out, i)
+        i += 4
+    }
+    while i < n {
+        out[i] = a[i] - b[i]
+        i += 1
+    }
+}
+
+pub fn mul_f32(a: [Float32], b: [Float32], var out: [Float32]) {
+    let n = a.len()
+    if b.len() != n || out.len() != n { @fault("simd array lengths must match") }
+    var i = 0
+    while i + 4 <= n {
+        (F32x4.load_array(a, i) * F32x4.load_array(b, i)).store_array(out, i)
+        i += 4
+    }
+    while i < n {
+        out[i] = a[i] * b[i]
+        i += 1
+    }
+}
+
+pub fn div_f32(a: [Float32], b: [Float32], var out: [Float32]) {
+    let n = a.len()
+    if b.len() != n || out.len() != n { @fault("simd array lengths must match") }
+    var i = 0
+    while i + 4 <= n {
+        (F32x4.load_array(a, i) / F32x4.load_array(b, i)).store_array(out, i)
+        i += 4
+    }
+    while i < n {
+        out[i] = a[i] / b[i]
+        i += 1
+    }
+}
+
+pub fn fma_f32(a: [Float32], b: [Float32], c: [Float32], var out: [Float32]) {
+    let n = a.len()
+    if b.len() != n || c.len() != n || out.len() != n { @fault("simd array lengths must match") }
+    var i = 0
+    while i + 4 <= n {
+        F32x4.load_array(a, i).fma(F32x4.load_array(b, i), F32x4.load_array(c, i)).store_array(out, i)
+        i += 4
+    }
+    while i < n {
+        out[i] = a[i] * b[i] + c[i]
+        i += 1
+    }
+}
+
+pub fn scale_f32(a: [Float32], s: Float32, var out: [Float32]) {
+    let n = a.len()
+    if out.len() != n { @fault("simd array lengths must match") }
+    let vs = F32x4.splat(s)
+    var i = 0
+    while i + 4 <= n {
+        (F32x4.load_array(a, i) * vs).store_array(out, i)
+        i += 4
+    }
+    while i < n {
+        out[i] = a[i] * s
+        i += 1
+    }
+}
+
+pub fn dot_f32(a: [Float32], b: [Float32]) -> Float32 {
+    let n = a.len()
+    if b.len() != n { @fault("simd array lengths must match") }
+    var acc = F32x4.zero()
+    var i = 0
+    while i + 4 <= n {
+        acc = F32x4.load_array(a, i).fma(F32x4.load_array(b, i), acc)
+        i += 4
+    }
+    var sum = acc.sum()
+    while i < n {
+        sum = sum + a[i] * b[i]
+        i += 1
+    }
+    return sum
+}
+
+pub fn sum_f32(a: [Float32]) -> Float32 {
+    let n = a.len()
+    var acc = F32x4.zero()
+    var i = 0
+    while i + 4 <= n {
+        acc = acc + F32x4.load_array(a, i)
+        i += 4
+    }
+    var sum = acc.sum()
+    while i < n {
+        sum = sum + a[i]
+        i += 1
+    }
+    return sum
+}
+
+pub fn add_f64(a: [Float], b: [Float], var out: [Float]) {
+    let n = a.len()
+    if b.len() != n || out.len() != n { @fault("simd array lengths must match") }
+    var i = 0
+    while i + 2 <= n {
+        (F64x2.load_array(a, i) + F64x2.load_array(b, i)).store_array(out, i)
+        i += 2
+    }
+    while i < n {
+        out[i] = a[i] + b[i]
+        i += 1
+    }
+}
+
+pub fn sub_f64(a: [Float], b: [Float], var out: [Float]) {
+    let n = a.len()
+    if b.len() != n || out.len() != n { @fault("simd array lengths must match") }
+    var i = 0
+    while i + 2 <= n {
+        (F64x2.load_array(a, i) - F64x2.load_array(b, i)).store_array(out, i)
+        i += 2
+    }
+    while i < n {
+        out[i] = a[i] - b[i]
+        i += 1
+    }
+}
+
+pub fn mul_f64(a: [Float], b: [Float], var out: [Float]) {
+    let n = a.len()
+    if b.len() != n || out.len() != n { @fault("simd array lengths must match") }
+    var i = 0
+    while i + 2 <= n {
+        (F64x2.load_array(a, i) * F64x2.load_array(b, i)).store_array(out, i)
+        i += 2
+    }
+    while i < n {
+        out[i] = a[i] * b[i]
+        i += 1
+    }
+}
+
+pub fn div_f64(a: [Float], b: [Float], var out: [Float]) {
+    let n = a.len()
+    if b.len() != n || out.len() != n { @fault("simd array lengths must match") }
+    var i = 0
+    while i + 2 <= n {
+        (F64x2.load_array(a, i) / F64x2.load_array(b, i)).store_array(out, i)
+        i += 2
+    }
+    while i < n {
+        out[i] = a[i] / b[i]
+        i += 1
+    }
+}
+
+pub fn fma_f64(a: [Float], b: [Float], c: [Float], var out: [Float]) {
+    let n = a.len()
+    if b.len() != n || c.len() != n || out.len() != n { @fault("simd array lengths must match") }
+    var i = 0
+    while i + 2 <= n {
+        F64x2.load_array(a, i).fma(F64x2.load_array(b, i), F64x2.load_array(c, i)).store_array(out, i)
+        i += 2
+    }
+    while i < n {
+        out[i] = a[i] * b[i] + c[i]
+        i += 1
+    }
+}
+
+pub fn scale_f64(a: [Float], s: Float, var out: [Float]) {
+    let n = a.len()
+    if out.len() != n { @fault("simd array lengths must match") }
+    let vs = F64x2.splat(s)
+    var i = 0
+    while i + 2 <= n {
+        (F64x2.load_array(a, i) * vs).store_array(out, i)
+        i += 2
+    }
+    while i < n {
+        out[i] = a[i] * s
+        i += 1
+    }
+}
+
+pub fn dot_f64(a: [Float], b: [Float]) -> Float {
+    let n = a.len()
+    if b.len() != n { @fault("simd array lengths must match") }
+    var acc = F64x2.zero()
+    var i = 0
+    while i + 2 <= n {
+        acc = F64x2.load_array(a, i).fma(F64x2.load_array(b, i), acc)
+        i += 2
+    }
+    var sum = acc.sum()
+    while i < n {
+        sum = sum + a[i] * b[i]
+        i += 1
+    }
+    return sum
+}
+
+pub fn sum_f64(a: [Float]) -> Float {
+    let n = a.len()
+    var acc = F64x2.zero()
+    var i = 0
+    while i + 2 <= n {
+        acc = acc + F64x2.load_array(a, i)
+        i += 2
+    }
+    var sum = acc.sum()
+    while i < n {
+        sum = sum + a[i]
+        i += 1
+    }
+    return sum
+}

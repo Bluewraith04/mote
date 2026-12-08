@@ -140,7 +140,7 @@ impl Packages {
             links.push(linked);
             list.push(package.clone());
         }
-        Ok(Packages { list, links })
+        Ok(Packages { list, links, resolved: self.resolved })
     }
 }
 

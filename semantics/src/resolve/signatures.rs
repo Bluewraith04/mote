@@ -55,6 +55,9 @@ impl<'a> Cx<'a> {
             }
         }
         for &def in &defs {
+            self.check_repr_c(def);
+        }
+        for &def in &defs {
             self.check_overloads(def);
         }
     }
@@ -573,5 +576,52 @@ impl<'a> Cx<'a> {
                 sources.push(source);
             }
         }
+    }
+
+    /// Validates `@repr(C)` structs: non-generic, non-empty, and all fields are C-compatible flat types.
+    fn check_repr_c(&mut self, def: DefId) {
+        let DefKind::Record(record) = &self.program.defs[def].kind else { return };
+        if !record.repr_c || record.is_class {
+            return;
+        }
+        let span = self.program.defs[def].span;
+        let has_generics = !record.generics.is_empty();
+        let fields = record.fields.clone();
+        if has_generics {
+            self.error(span, "`@repr(C)` struct cannot be generic");
+        }
+        if fields.is_empty() {
+            self.error(span, "`@repr(C)` struct cannot be empty");
+        }
+        for field in fields {
+            let mut visiting = std::collections::HashSet::new();
+            visiting.insert(def);
+            if !is_repr_c_field(self.program, field.ty, &mut visiting) {
+                let name = self.text(field.name);
+                self.error(field.span, format!("`@repr(C)` field `{name}` must have a C-compatible flat type"));
+            }
+        }
+    }
+}
+
+fn is_repr_c_field(program: &crate::program::Program, ty: TyId, visiting: &mut std::collections::HashSet<DefId>) -> bool {
+    match program.types.kind(ty) {
+        TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool => true,
+        TyKind::Builtin { kind: crate::types::BuiltinTy::Pointer, .. } => true,
+        TyKind::Optional(inner) => matches!(program.types.kind(*inner), TyKind::Builtin { kind: crate::types::BuiltinTy::Pointer, .. }),
+        TyKind::FixedArray(elem, _) => is_repr_c_field(program, *elem, visiting),
+        TyKind::Adt { def, args } if args.is_empty() => {
+            let crate::defs::DefKind::Record(sub) = &program.defs[*def].kind else { return false };
+            if sub.is_class || !sub.repr_c {
+                return false;
+            }
+            if !visiting.insert(*def) {
+                return false;
+            }
+            let ok = sub.fields.iter().all(|f| is_repr_c_field(program, f.ty, visiting));
+            visiting.remove(def);
+            ok
+        }
+        _ => false,
     }
 }

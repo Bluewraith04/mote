@@ -1,0 +1,30 @@
+// The C layouts the native `prism` runtime takes by pointer.
+
+@repr(C)
+pub struct RenderPassDescC {
+    pub color_tex: Int
+    pub has_clear: Int
+    pub r: Float
+    pub g: Float
+    pub b: Float
+    pub a: Float
+    pub depth_tex: Int
+    pub depth_has_clear: Int
+    pub depth_clear: Float
+    pub resolve_tex: Int
+}
+
+@repr(C)
+pub struct RenderPipelineConfigC {
+    pub layout: Int
+    pub vs: Int
+    pub fs: Int
+    pub format: Int
+    pub stride: Int
+    pub topology: Int
+    pub blend: Int
+    pub cull: Int
+    pub depth_format: Int
+    pub depth_write: Int
+    pub depth_compare: Int
+}

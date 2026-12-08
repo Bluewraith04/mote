@@ -42,12 +42,12 @@ pub fn instantiate(program: &mut Program, interner: &mut Interner, sink: &mut Di
             work.need(entry.clone(), span);
         }
         for def in globals {
-            for (instance, span) in references(work.program, work.interner, &work.program.global_inits[&def]) {
+            for (instance, span) in references(work.program, work.interner, &work.program.global_inits[&def], TyId::UNIT) {
                 work.need(instance, span);
             }
         }
         for module in modules {
-            for (instance, span) in references(work.program, work.interner, &work.program.top_level[&module]) {
+            for (instance, span) in references(work.program, work.interner, &work.program.top_level[&module], TyId::UNIT) {
                 work.need(instance, span);
             }
         }
@@ -163,7 +163,13 @@ impl Work<'_> {
         comptime::lower_body(self.program, self.interner, self.sink, &mut body);
         self.print_displays(&mut body);
         self.equality_dunders(&mut body);
-        let found = references(self.program, self.interner, &body);
+        let ret_ty = self
+            .program
+            .defs[instance.def]
+            .function()
+            .map(|f| self.program.types.subst_generic(f.ret, &instance.args))
+            .unwrap_or(TyId::UNIT);
+        let found = references(self.program, self.interner, &body, ret_ty);
         self.program.add_body(instance, body);
         for (next, span) in found {
             self.need(next, span);
@@ -176,6 +182,9 @@ impl Work<'_> {
         let locals: Vec<_> = body.locals.iter().map(|(id, _)| id).collect();
         for id in locals {
             body.locals[id].ty = types.subst_generic(body.locals[id].ty, args);
+        }
+        for fn_ref in body.propagate_from.values_mut() {
+            fn_ref.args = fn_ref.args.iter().map(|arg| subst_generic_arg(types, arg, args)).collect();
         }
         let exprs: Vec<_> = body.exprs.iter().map(|(id, _)| id).collect();
         for id in exprs {
@@ -190,6 +199,10 @@ impl Work<'_> {
                 ExprKind::Call { callee: Callee::TraitMethod { self_ty, args: own, .. }, .. } => {
                     *self_ty = types.subst_generic(*self_ty, args);
                     *own = own.iter().map(|arg| subst_generic_arg(types, arg, args)).collect();
+                }
+                ExprKind::Call { callee: Callee::TraitObjMethod { trait_args, own_args, .. }, .. } => {
+                    *trait_args = trait_args.iter().map(|arg| subst_generic_arg(types, arg, args)).collect();
+                    *own_args = own_args.iter().map(|arg| subst_generic_arg(types, arg, args)).collect();
                 }
                 ExprKind::Call { callee: Callee::Builtin { generic_args, .. }, .. } => {
                     *generic_args = generic_args.iter().map(|arg| subst_generic_arg(types, arg, args)).collect();
@@ -334,14 +347,27 @@ impl Work<'_> {
 
     /// The method of the type that a trait's method stands for.
     fn concrete_method(&self, method: DefId, self_ty: TyId, own: Vec<GenericArg>) -> Option<FnRef> {
-        let (found, mut args) = self.program.resolve_method(self_ty, self.program.defs[method].name)?;
+        let mut resolved = resolve_trait_method(self.program, method, self_ty, &[])?;
         let trait_args = match self.program.defs[method].owner.map(|owner| &self.program.defs[owner].kind) {
             Some(crate::defs::DefKind::Trait(item)) => item.generics.len(),
             _ => 0,
         };
-        args.extend(own.into_iter().skip(trait_args));
-        Some(FnRef { def: found, args })
+        resolved.args.extend(own.into_iter().skip(trait_args));
+        Some(resolved)
     }
+}
+
+/// Resolves the concrete function implementing `method` of a trait for `self_ty`.
+pub fn resolve_trait_method(program: &Program, method: DefId, self_ty: TyId, trait_args: &[GenericArg]) -> Option<FnRef> {
+    if let Some((found, args)) = program.resolve_method(self_ty, program.defs[method].name) {
+        return Some(FnRef { def: found, args });
+    }
+    if program.defs[method].function().is_some_and(|f| f.has_body) {
+        let mut args = vec![GenericArg::Type(self_ty)];
+        args.extend(trait_args.iter().cloned());
+        return Some(FnRef { def: method, args });
+    }
+    None
 }
 
 fn subst_generic_arg(types: &mut crate::types::Types, arg: &GenericArg, args: &[GenericArg]) -> GenericArg {
@@ -391,7 +417,7 @@ fn collect_plan_view_fns(program: &Program, interner: &Interner, from: TyId, to:
 }
 
 /// The std methods an expression runs for the language: indexing a `Map`, a `Map` literal, or adapted view coercions.
-fn language_calls(program: &Program, interner: &Interner, body: &Body, id: Id<Expr>) -> Vec<FnRef> {
+fn language_calls(program: &Program, interner: &Interner, body: &Body, id: Id<Expr>, ret_ty: TyId) -> Vec<FnRef> {
     let (names, ty): (&[&str], TyId) = match &body.exprs[id].kind {
         ExprKind::Index { object, .. } => (&["get", "set"], body.exprs[*object].ty),
         ExprKind::Map(_) => (&["new", "set"], body.exprs[id].ty),
@@ -400,18 +426,53 @@ fn language_calls(program: &Program, interner: &Interner, body: &Body, id: Id<Ex
             collect_adapt_view_fns(program, interner, body.exprs[*expr].ty, body.exprs[id].ty, &mut out);
             return out;
         }
+        ExprKind::Convert { conversion: Conversion::ToTraitObj, expr } => {
+            let from_ty = body.exprs[*expr].ty;
+            let to_ty = body.exprs[id].ty;
+            if !matches!(program.types.kind(from_ty), TyKind::TraitObj { .. })
+                && let TyKind::TraitObj { trait_def, args, .. } = program.types.kind(to_ty)
+                && let crate::defs::DefKind::Trait(item) = &program.defs[*trait_def].kind
+            {
+                return item
+                    .methods
+                    .iter()
+                    .filter_map(|&method| resolve_trait_method(program, method, from_ty, args))
+                    .collect();
+            }
+            return Vec::new();
+        }
+        ExprKind::Propagate(inner) => {
+            let mut out = Vec::new();
+            if let Some(fn_ref) = body.propagate_from.get(&id) {
+                out.push(fn_ref.clone());
+            } else if let TyKind::Adt { args: inner_args, .. } = program.types.kind(body.exprs[*inner].ty)
+                && let Some(err_ty) = inner_args.get(1).and_then(GenericArg::as_type)
+                && let TyKind::Adt { args: ret_args, .. } = program.types.kind(ret_ty)
+                && let Some(target_err) = ret_args.get(1).and_then(GenericArg::as_type)
+                && !matches!(program.types.kind(err_ty), TyKind::TraitObj { .. })
+                && let TyKind::TraitObj { trait_def, args: t_args, .. } = program.types.kind(target_err)
+                && let crate::defs::DefKind::Trait(item) = &program.defs[*trait_def].kind
+            {
+                for &m in &item.methods {
+                    if let Some(fn_ref) = resolve_trait_method(program, m, err_ty, t_args) {
+                        out.push(fn_ref);
+                    }
+                }
+            }
+            return out;
+        }
         _ => return Vec::new(),
     };
     names.iter().filter_map(|name| program.collection_method(ty, interner.get(name)?)).collect()
 }
 
 /// The functions a body calls or names, with where.
-fn references(program: &Program, interner: &Interner, body: &Body) -> Vec<(Instance, Span)> {
+fn references(program: &Program, interner: &Interner, body: &Body, ret_ty: TyId) -> Vec<(Instance, Span)> {
     let reached = reach(body);
     let language: Vec<(Instance, Span)> = reached
         .exprs
         .iter()
-        .flat_map(|&id| language_calls(program, interner, body, id).into_iter().map(move |function| (function, body.exprs[id].span)))
+        .flat_map(|&id| language_calls(program, interner, body, id, ret_ty).into_iter().map(move |function| (function, body.exprs[id].span)))
         .collect();
     let called = reached.exprs.into_iter().filter_map(|id| match &body.exprs[id].kind {
         ExprKind::Function(function) | ExprKind::Call { callee: Callee::Function(function), .. } => Some((function.clone(), body.exprs[id].span)),
@@ -514,7 +575,7 @@ mod tests {
 
     #[test]
     fn a_method_of_a_generic_type_takes_its_owners_arguments() {
-        let built = build("struct Box<T> {\n v: T\n pub fn get(self) -> T { return self.v }\n pub fn map<U>(self, f: (T) -> U) -> U { return f(self.v) }\n}\nfn main() {\n let b: Box<Int> = Box { v: 1 }\n let x = b.get()\n let y = b.map(|n| n > 0)\n}");
+        let built = build("struct Box<T> {\n v: T\n pub fn get(self) -> T { return self.v }\n pub fn map<U>(self, f: fn(T) -> U) -> U { return f(self.v) }\n}\nfn main() {\n let b: Box<Int> = Box { v: 1 }\n let x = b.get()\n let y = b.map(|n| n > 0)\n}");
         assert!(built.errors.is_empty(), "{:?}", built.errors);
         assert_eq!(built.order(), ["main", "get<Int>", "map<Int,Bool>"]);
         assert!(!built.open());
@@ -570,7 +631,7 @@ mod tests {
 
     #[test]
     fn an_instance_keeps_the_types_of_a_generic_closure_body() {
-        let built = build("fn twice<T>(x: T, f: (T) -> T) -> T { return f(f(x)) }\nfn main() { let a = twice(1, |n| n + 1) }");
+        let built = build("fn twice<T>(x: T, f: fn(T) -> T) -> T { return f(f(x)) }\nfn main() { let a = twice(1, |n| n + 1) }");
         assert!(built.errors.is_empty(), "{:?}", built.errors);
         assert!(!built.open());
         let instance = &built.program.order[1];

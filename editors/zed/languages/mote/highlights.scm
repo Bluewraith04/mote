@@ -120,6 +120,7 @@
 (test_keyword) @keyword
 (send_keyword) @keyword.modifier
 (visibility) @keyword.modifier
+"dyn" @keyword.modifier
 
 [
   "let"

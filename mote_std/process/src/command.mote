@@ -23,14 +23,14 @@ pub class Command {
 
     /// Adds one argument.
     pub fn arg(self, argument: String) -> Command {
-        var args = self.args
+        var args = self.args.clone()
         args.push(argument)
         return self.changed(args, self.env, self.clear_env, self.cwd, (self.stdin, self.stdout, self.stderr))
     }
 
     /// Adds arguments.
     pub fn with_args(self, more: List<String>) -> Command {
-        var args = self.args
+        var args = self.args.clone()
         for argument in more {
             args.push(argument)
         }
@@ -70,9 +70,9 @@ pub class Command {
     }
 
     /// Starts the program, found on `PATH` when its name has no `/`.
-    pub fn start(self) -> Result<Child, Error> {
-        if self.stdin == Stdio.Merged || self.stdout == Stdio.Merged { return Err(Error.new(ErrorKind.InvalidData, "${self.program}: only standard error can be merged")) }
-        if self.program == "" || self.program.contains("\u{0}") { return Err(Error.new(ErrorKind.InvalidData, "${self.program}: not a program name")) }
+    pub fn start(self) -> Result<Child, StdError> {
+        if self.stdin == Stdio.Merged || self.stdout == Stdio.Merged { return Err(StdError.new(ErrorKind.InvalidData, "${self.program}: only standard error can be merged")) }
+        if self.program == "" || self.program.contains("\u{0}") { return Err(StdError.new(ErrorKind.InvalidData, "${self.program}: not a program name")) }
         var argv: List<String> = [self.program]
         for argument in self.args {
             argv.push(argument)
@@ -102,7 +102,7 @@ pub class Command {
     }
 
     /// Runs the program to its end with its streams as they are and gives how it ended.
-    pub fn status(self) -> Result<Status, Error> {
+    pub fn status(self) -> Result<Status, StdError> {
         let child = self.start()?
         let status = child.wait()
         child.close()?
@@ -110,12 +110,12 @@ pub class Command {
     }
 
     /// Runs the program with no input, collects what it writes to standard output and error and waits for it.
-    pub fn output(self) -> Result<Output, Error> {
+    pub fn output(self) -> Result<Output, StdError> {
         return self.output_with([])
     }
 
     /// Like `output`, with `input` as the program's standard input.
-    pub fn output_with(self, input: [UInt8]) -> Result<Output, Error> {
+    pub fn output_with(self, input: [UInt8]) -> Result<Output, StdError> {
         let child = self.with_stdin(Stdio.Piped).with_stdout(Stdio.Piped).with_stderr(Stdio.Piped).start()?
         let stdin = child.stdin.swap(-1)
         let stderr = child.stderr.swap(-1)
@@ -155,40 +155,40 @@ pub class Child: (Closeable) {
     /// The process id.
     pub fn id(self) -> Int { return self.pid }
 
-    fn pipe(cell: AtomicInt, name: String) -> Result<Int, Error> {
+    fn pipe(cell: AtomicInt, name: String) -> Result<Int, StdError> {
         let fd = cell.load()
-        if fd < 0 { return Err(Error.new(ErrorKind.InvalidData, "${name} is not a pipe or is closed")) }
+        if fd < 0 { return Err(StdError.new(ErrorKind.InvalidData, "${name} is not a pipe or is closed")) }
         return Ok(fd)
     }
 
     /// Writes all of `bytes` to the child's standard input.
-    pub fn write(self, bytes: [UInt8]) -> Result<Null, Error> {
+    pub fn write(self, bytes: [UInt8]) -> Result<Null, StdError> {
         let fd = Child.pipe(self.stdin, "standard input")?
         let code = process_write(fd, bytes, bytes.len())
         if code < 0 { return Err(failure(code, "write")) }
         return Ok(null)
     }
 
-    pub fn write_string(self, text: String) -> Result<Null, Error> { return self.write(text.bytes()) }
+    pub fn write_string(self, text: String) -> Result<Null, StdError> { return self.write(text.bytes()) }
 
     /// Closes the child's standard input, so it reads the end of its input.
-    pub fn close_stdin(self) -> Result<Null, Error> { return Child.shut(self.stdin, "standard input") }
+    pub fn close_stdin(self) -> Result<Null, StdError> { return Child.shut(self.stdin, "standard input") }
 
-    fn shut(cell: AtomicInt, name: String) -> Result<Null, Error> {
+    fn shut(cell: AtomicInt, name: String) -> Result<Null, StdError> {
         let fd = cell.swap(-1)
-        if fd < 0 { return Err(Error.new(ErrorKind.InvalidData, "${name} is not a pipe or is closed")) }
+        if fd < 0 { return Err(StdError.new(ErrorKind.InvalidData, "${name} is not a pipe or is closed")) }
         let code = process_close(fd)
         if code < 0 { return Err(failure(code, "close")) }
         return Ok(null)
     }
 
     /// Up to `count` bytes of standard output, none at the end.
-    pub fn read(self, count: Int) -> Result<[UInt8], Error> { return Child.take(self.stdout, "standard output", count) }
+    pub fn read(self, count: Int) -> Result<[UInt8], StdError> { return Child.take(self.stdout, "standard output", count) }
 
     /// Up to `count` bytes of standard error, none at the end.
-    pub fn read_stderr(self, count: Int) -> Result<[UInt8], Error> { return Child.take(self.stderr, "standard error", count) }
+    pub fn read_stderr(self, count: Int) -> Result<[UInt8], StdError> { return Child.take(self.stderr, "standard error", count) }
 
-    fn take(cell: AtomicInt, name: String, count: Int) -> Result<[UInt8], Error> {
+    fn take(cell: AtomicInt, name: String, count: Int) -> Result<[UInt8], StdError> {
         let fd = Child.pipe(cell, name)?
         let buffer: [UInt8] = [0; count]
         let got = process_read(fd, buffer, count)
@@ -197,13 +197,13 @@ pub class Child: (Closeable) {
     }
 
     /// Everything standard output gives until it ends.
-    pub fn read_all(self) -> Result<[UInt8], Error> { return read_all_from(Child.pipe(self.stdout, "standard output")?) }
+    pub fn read_all(self) -> Result<[UInt8], StdError> { return read_all_from(Child.pipe(self.stdout, "standard output")?) }
 
     /// Everything standard error gives until it ends.
-    pub fn read_all_stderr(self) -> Result<[UInt8], Error> { return read_all_from(Child.pipe(self.stderr, "standard error")?) }
+    pub fn read_all_stderr(self) -> Result<[UInt8], StdError> { return read_all_from(Child.pipe(self.stderr, "standard error")?) }
 
     /// Waits for the process to end; waiting again gives the same status.
-    pub fn wait(self) -> Result<Status, Error> {
+    pub fn wait(self) -> Result<Status, StdError> {
         let known = self.status.load()
         if known >= 0 { return Ok(Status { raw: known }) }
         let code = process_wait(self.pid)
@@ -213,7 +213,7 @@ pub class Child: (Closeable) {
     }
 
     /// The status if the process has ended, else null.
-    pub fn try_wait(self) -> Result<Status?, Error> {
+    pub fn try_wait(self) -> Result<Status?, StdError> {
         let known = self.status.load()
         if known >= 0 { return Ok(Status { raw: known }) }
         let code = process_try_wait(self.pid)
@@ -224,7 +224,7 @@ pub class Child: (Closeable) {
     }
 
     /// Sends the process a signal by its number (9 kills, 15 asks it to end).
-    pub fn signal(self, number: Int) -> Result<Null, Error> {
+    pub fn signal(self, number: Int) -> Result<Null, StdError> {
         if self.status.load() >= 0 { return Ok(null) }
         let code = process_kill(self.pid, number)
         if code < 0 { return Err(failure(code, "signal")) }
@@ -232,10 +232,10 @@ pub class Child: (Closeable) {
     }
 
     /// Ends the process with signal 9.
-    pub fn kill(self) -> Result<Null, Error> { return self.signal(9) }
+    pub fn kill(self) -> Result<Null, StdError> { return self.signal(9) }
 
     /// Closes the pipes that are still open.
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         for cell in [self.stdin, self.stdout, self.stderr] {
             let fd = cell.swap(-1)
             if fd >= 0 { process_close(fd) }

@@ -5,6 +5,7 @@ use mote_syntax::FieldInit;
 use super::FnCx;
 use crate::cx::Cx;
 use crate::defs::{DefId, Payload, Resolved};
+use crate::ide::RefTarget;
 use crate::tree::{Expr, ExprKind, FieldValue};
 use crate::types::{GenericArg, TyId, TyKind};
 
@@ -74,6 +75,7 @@ impl Cx<'_> {
             }
         };
         let Some(ty) = self.close_instance(f, ty, span) else { return self.error_expr(f, span) };
+        self.record_ref(span, RefTarget::Variant { owner: def, index: index as u32 });
         f.body.expr(ExprKind::Variant { variant: index as u32, fields }, ty, span)
     }
 
@@ -87,6 +89,7 @@ impl Cx<'_> {
             return self.error_expr(f, span);
         }
         let Some(ty) = self.close_instance(f, ty, span) else { return self.error_expr(f, span) };
+        self.record_ref(span, RefTarget::Variant { owner: def, index: index as u32 });
         f.body.expr(ExprKind::Variant { variant: index as u32, fields: Vec::new() }, ty, span)
     }
 
@@ -107,8 +110,15 @@ impl Cx<'_> {
             self.error(span, message);
             return Some(self.error_expr(f, span));
         };
+        if let Some(last) = path.segments.last() {
+            self.record_ref(last.span, RefTarget::Variant { owner: def, index: index as u32 });
+        }
+        if path.segments.len() > 1 {
+            let prefix = ast::Path { segments: path.segments[..path.segments.len() - 1].to_vec(), span: path.span };
+            let _ = self.resolve_path(f.module, &prefix);
+        }
         let module = self.program.defs[def].module;
-        let Some((values, _)) = self.init_fields(f, &fields, module, &type_args, ty, inits, false, false, span) else { return Some(self.error_expr(f, span)) };
+        let Some((values, _)) = self.init_fields(f, None, &fields, module, &type_args, ty, inits, false, false, span) else { return Some(self.error_expr(f, span)) };
         let Some(ty) = self.close_instance(f, ty, span) else { return Some(self.error_expr(f, span)) };
         Some(f.body.expr(ExprKind::Variant { variant: index as u32, fields: values }, ty, span))
     }

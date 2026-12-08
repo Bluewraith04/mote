@@ -21,7 +21,7 @@ fn name_from_directory(dir: &Path) -> Result<String, String> {
 
 fn manifest_text(name: &str, lib: bool) -> String {
     let entry = if lib { "entry = \"src/lib.mote\"\n" } else { "" };
-    format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nmote = \"{}\"\n{entry}\n[dependencies]\n", toolchain())
+    format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nmote = \"{}\"\n{entry}\n[build]\n# Options: \"none\", \"speed\", \"size\"\nopt_level = \"speed\"\n\n[dependencies]\n", toolchain())
 }
 
 const MAIN_TEXT: &str = "fn main() {\n    println(\"Hello, world!\")\n}\n";
@@ -104,9 +104,10 @@ mod tests {
         let (_scratch, dir) = empty("app");
         execute(&words("init"), &dir);
         let text = fs::read_to_string(dir.join("mote.toml")).unwrap();
-        assert_eq!(text, format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nmote = \"{}\"\n\n[dependencies]\n", toolchain()));
+        assert_eq!(text, format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nmote = \"{}\"\n\n[build]\n# Options: \"none\", \"speed\", \"size\"\nopt_level = \"speed\"\n\n[dependencies]\n", toolchain()));
         let manifest = Manifest::parse("mote.toml", &text).unwrap();
         assert_eq!((manifest.name.as_str(), manifest.entry.as_str()), ("app", "src/main.mote"));
+        assert_eq!(manifest.opt_level.as_deref(), Some("speed"));
         assert_eq!(manifest.mote, Some(toolchain()));
         assert_eq!(manifest.check_toolchain("mote.toml", &toolchain()), Ok(()));
     }

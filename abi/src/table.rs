@@ -119,7 +119,7 @@ impl TypeTable {
         let info = self.get(id);
         match info.kind {
             Kind::Unit => PairPayload::Inline,
-            Kind::Scalar(scalar) if !scalar.is_reference() => PairPayload::Inline,
+            Kind::Scalar(scalar) if !scalar.is_reference() && scalar.size() <= 8 => PairPayload::Inline,
             _ if info.is_reference() => PairPayload::Reference,
             _ => PairPayload::Boxed,
         }
@@ -159,6 +159,11 @@ impl TypeTable {
             Kind::Pair => {
                 let mut info = TypeInfo::new(name, kind, Layout::new(2 * WORD, WORD));
                 info.slots.push(Slot::Pair(0));
+                info
+            }
+            Kind::TraitObj => {
+                let mut info = TypeInfo::new(name, kind, Layout::new(2 * WORD, WORD));
+                info.slots.push(Slot::TraitObj(0));
                 info
             }
             Kind::FixedArray(element, count) => {

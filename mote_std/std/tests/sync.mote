@@ -171,7 +171,7 @@ test "tasks fill a mutex and the main task reads it whole" {
 
 test "lock inside lock of the same mutex faults" {
     let m = Mutex(0)
-    let again: Send () -> Int = || { return m.lock(|n| { return n }) }
+    let again: Send fn() -> Int = || { return m.lock(|n| { return n }) }
     let h = spawn { return m.lock(|n| { return again() }) }
     assert(h.await().is_err(), "the mutex is locked by this task")
 }

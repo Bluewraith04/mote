@@ -1,5 +1,7 @@
 //! Tasks on the scheduler: the `Task` handle objects, the waits on them, scopes, and what the collector needs from them.
 
+use std::time::Duration;
+
 use mote_abi::{TaskContext, TypeId, TASK_CANCELLED, TASK_CONVERT_OFFSET, TASK_DONE, TASK_FAULTED, TASK_NUMBER_OFFSET, TASK_PENDING};
 use mote_heap::{Full, Object};
 use mote_scheduler::{self as scheduler, Poll, TaskHandle, Wake};
@@ -8,6 +10,7 @@ use crate::channels::NANOS;
 use crate::collect::Top;
 use crate::report::FaultReport;
 use crate::state::Runtime;
+use crate::waiter::Waiter;
 
 /// What the thunk of a task calls: the task's context, its closure and its handle, whose payload the thunk fills with the result.
 pub type TaskBody = extern "C" fn(*mut TaskContext, usize, usize);
@@ -26,11 +29,12 @@ struct TaskRec {
     handle: usize,
     closure: usize,
     task: Option<TaskHandle>,
+    mutator_id: u64,
     scope: Option<usize>,
     awaited: bool,
     /// The handle object died; the record goes when nothing else needs it.
     dead: bool,
-    waiters: Vec<TaskHandle>,
+    waiters: Vec<Waiter>,
     fault: Option<FaultReport>,
 }
 
@@ -42,7 +46,7 @@ struct ScopeRec {
     cancelled: bool,
     /// The task that opened it ended without closing it; it goes when its last task ends.
     orphan: bool,
-    waiters: Vec<TaskHandle>,
+    waiters: Vec<Waiter>,
 }
 
 /// Every task the program started and every scope it opened, with the places of those that were freed.
@@ -61,8 +65,8 @@ impl Tasks {
     }
 
     /// The place of a new pending task: a freed one when there is one.
-    fn start(&mut self, handle: usize, closure: usize, scope: Option<usize>) -> usize {
-        let fresh = TaskRec { state: TASK_PENDING, handle, closure, scope, ..TaskRec::default() };
+    fn start(&mut self, handle: usize, closure: usize, scope: Option<usize>, mutator_id: u64) -> usize {
+        let fresh = TaskRec { state: TASK_PENDING, handle, closure, scope, mutator_id, ..TaskRec::default() };
         match self.free_recs.pop() {
             Some(id) => {
                 self.recs[id] = TaskRec { generation: self.recs[id].generation, ..fresh };
@@ -159,23 +163,28 @@ impl Runtime {
 
     /// Starts a task that runs `body(context, closure, handle)` and returns its `Task` handle object of type `ty`.
     ///
-    /// The calling code is a task of the scheduler. A task started in a scope that was cancelled ends cancelled without running.
+    /// A task started in a scope that was cancelled ends cancelled without running.
     pub fn spawn(&self, context: &mut TaskContext, ty: TypeId, body: TaskBody, closure: usize, scope: Option<u64>) -> Result<Object, Full> {
         let handle = self.alloc(context, ty, 0)?;
+        let mutator_id = self.alloc_mutator_id();
         let (id, cancelled) = {
             let mut tasks = self.tasks.lock().expect("the tasks");
             let scope = scope.map(|token| token as usize).filter(|&token| tasks.scope(token).is_some());
-            let id = tasks.start(handle.address(), closure, scope);
+            let id = tasks.start(handle.address(), closure, scope, mutator_id);
             handle.set_word(NUMBER, id as u64);
             if let Some(scope) = scope {
                 tasks.scopes[scope].tasks.push(id);
             }
             (id, scope.is_some_and(|scope| tasks.scopes[scope].cancelled))
         };
-        self.own_captured(id, closure);
+        self.own_captured(mutator_id, closure);
         let runtime = self as *const Runtime as usize;
         let address = handle.address();
-        let started = scheduler::spawn(move || run_task(runtime, id, body, closure, address));
+        let started = if scheduler::in_a_task() {
+            scheduler::spawn(move || run_task(runtime, id, mutator_id, body, closure, address))
+        } else {
+            self.ensure_bg_scheduler().spawn(move || run_task(runtime, id, mutator_id, body, closure, address))
+        };
         if cancelled {
             started.cancel();
         }
@@ -196,75 +205,83 @@ impl Runtime {
         }
     }
 
-    /// Takes the calling task off the waiters of the task, which a wait that did not end with the task's end leaves behind.
-    fn stop_waiting(&self, id: usize) {
-        let me = scheduler::current().id();
-        self.tasks.lock().expect("the tasks").recs[id].waiters.retain(|waiter| waiter.id() != me);
+    /// Takes the calling mutator off the waiters of the task, which a wait that did not end with the task's end leaves behind.
+    fn stop_waiting(&self, id: usize, waiter_id: u64) {
+        self.tasks.lock().expect("the tasks").recs[id].waiters.retain(|waiter| !waiter.matches_id(waiter_id));
     }
 
     /// Waits until the task has ended and returns its state, which is `TASK_PENDING` only when the waiting task was cancelled first.
     pub fn await_task(&self, context: &mut TaskContext, top: Top, handle: Object) -> u64 {
         let id = Self::number(handle);
         loop {
-            {
+            let (park, waiter_id) = {
                 let mut tasks = self.tasks.lock().expect("the tasks");
                 let rec = &mut tasks.recs[id];
                 rec.awaited = true;
                 if rec.state != TASK_PENDING {
                     return rec.state;
                 }
-                rec.waiters.push(scheduler::current());
-            }
-            if self.blocked(context, top, || scheduler::park_on("a task")) == Wake::Cancelled {
-                self.stop_waiting(id);
+                let (waiter, park, waiter_id) = self.prepare_wait(context);
+                rec.waiters.push(waiter);
+                (park, waiter_id)
+            };
+            if self.park_waiter(context, top, park, "a task") == Wake::Cancelled {
+                self.stop_waiting(id, waiter_id);
                 return TASK_PENDING;
             }
         }
     }
 
-    /// Like `await_task`, giving up with `TASK_PENDING` after `ms` milliseconds of the scheduler's clock; a wait that was cancelled ends the calling task.
+    /// Like `await_task`, giving up with `TASK_PENDING` after `ms` milliseconds of the clock; a wait that was cancelled ends the calling task.
     pub fn await_task_timeout(&self, context: &mut TaskContext, top: Top, handle: Object, ms: i64) -> u64 {
         let id = Self::number(handle);
-        let deadline = scheduler::now().saturating_add((ms.max(0) as u64).saturating_mul(NANOS));
+        let deadline = self.now_ns().saturating_add((ms.max(0) as u64).saturating_mul(NANOS));
         loop {
-            {
+            let (park, waiter_id) = {
                 let mut tasks = self.tasks.lock().expect("the tasks");
                 let rec = &mut tasks.recs[id];
                 rec.awaited = true;
                 if rec.state != TASK_PENDING {
                     return rec.state;
                 }
-                if scheduler::now() >= deadline {
+                if self.now_ns() >= deadline {
                     return TASK_PENDING;
                 }
-                rec.waiters.push(scheduler::current());
-            }
-            let park = || scheduler::park_timeout(deadline.saturating_sub(scheduler::now()), "a task");
-            let woke = self.blocked(context, top, park);
-            self.stop_waiting(id);
+                let (waiter, park, waiter_id) = self.prepare_wait(context);
+                rec.waiters.push(waiter);
+                (park, waiter_id)
+            };
+            let woke = self.park_waiter_timeout(context, top, park, deadline.saturating_sub(self.now_ns()), "a task");
+            self.stop_waiting(id, waiter_id);
             if woke == Wake::Cancelled {
                 self.end_task(context, TASK_CANCELLED, None);
             }
         }
     }
 
-    /// Sleeps `ms` milliseconds of the scheduler's clock; a cancelled task ends.
+    /// Sleeps `ms` milliseconds of the clock; a cancelled task ends.
     pub fn sleep_ms(&self, context: &mut TaskContext, top: Top, ms: i64) {
         if ms <= 0 {
             return;
         }
-        let sleep = || scheduler::sleep((ms as u64).saturating_mul(NANOS));
-        if self.blocked(context, top, sleep) == Wake::Cancelled {
-            self.end_task(context, TASK_CANCELLED, None);
+        if scheduler::in_a_task() {
+            let sleep = || scheduler::sleep((ms as u64).saturating_mul(NANOS));
+            if self.blocked(context, top, sleep) == Wake::Cancelled {
+                self.end_task(context, TASK_CANCELLED, None);
+            }
+        } else {
+            self.blocked(context, top, || std::thread::sleep(Duration::from_millis(ms as u64)));
         }
     }
 
     /// What names the task of the number in a lock word: its place and generation.
+    #[cfg(test)]
     pub(crate) fn task_name(&self, number: usize) -> u64 {
         u64::from(self.tasks.lock().expect("the tasks").recs[number].generation) << 32 | number as u64
     }
 
     /// Whether the task a `task_name` named has ended, which a freed task has.
+    #[cfg(test)]
     pub(crate) fn task_ended(&self, name: u64) -> bool {
         let tasks = self.tasks.lock().expect("the tasks");
         tasks.recs.get((name & 0xffff_ffff) as usize).is_none_or(|rec| u64::from(rec.generation) != name >> 32 || rec.state != TASK_PENDING)
@@ -323,7 +340,7 @@ impl Runtime {
     pub fn scope_end(&self, context: &mut TaskContext, top: Top, token: u64) -> ScopeEnd {
         let index = token as usize;
         let ended = loop {
-            {
+            let park = {
                 let mut tasks = self.tasks.lock().expect("the tasks");
                 let Some(scope) = tasks.scope(index) else { break ScopeEnd::Clean };
                 let ids = scope.tasks.clone();
@@ -341,9 +358,11 @@ impl Runtime {
                     }
                     break ended;
                 }
-                tasks.scopes[index].waiters.push(scheduler::current());
-            }
-            if self.blocked(context, top, || scheduler::park_on("a scope")) == Wake::Cancelled {
+                let (waiter, park, _) = self.prepare_wait(context);
+                tasks.scopes[index].waiters.push(waiter);
+                park
+            };
+            if self.park_waiter(context, top, park, "a scope") == Wake::Cancelled {
                 return ScopeEnd::Cancelled;
             }
         };
@@ -355,7 +374,7 @@ impl Runtime {
     /// Cancels the tasks of the scope that have not ended and waits for them.
     fn cancel_scope(&self, context: *mut TaskContext, index: usize) {
         loop {
-            let pending: Vec<TaskHandle> = {
+            let (pending, park) = {
                 let mut tasks = self.tasks.lock().expect("the tasks");
                 let Some(scope) = tasks.scope(index) else { return };
                 let pending: Vec<TaskHandle> = scope.tasks.iter().filter(|&&id| tasks.recs[id].state == TASK_PENDING).filter_map(|&id| tasks.recs[id].task.clone()).collect();
@@ -363,11 +382,13 @@ impl Runtime {
                     tasks.close_scope(index);
                     return;
                 }
-                tasks.scopes[index].waiters.push(scheduler::current());
-                pending
+                let (waiter, park, _) = self.prepare_wait(context);
+                tasks.scopes[index].waiters.push(waiter);
+                (pending, park)
             };
             pending.iter().for_each(TaskHandle::cancel);
-            self.blocked(context, Top { fp: 0, pc: 0 }, || scheduler::park_on("a scope"));
+            // SAFETY: context is live and belongs to this mutator.
+            self.park_waiter(unsafe { &mut *context }, Top { fp: 0, pc: 0 }, park, "a scope");
         }
     }
 
@@ -436,7 +457,8 @@ impl Runtime {
 
     /// Records the end of a task, wakes whoever waits for it, and cancels the rest of its scope when it faulted.
     fn finish(&self, context: *mut TaskContext, id: usize, state: u64, fault: Option<FaultReport>) {
-        self.close_ends(id);
+        let mutator_id = self.tasks.lock().expect("the tasks").recs[id].mutator_id;
+        self.close_ends(mutator_id);
         let mut left_open = Vec::new();
         self.update(context, |joined| {
             left_open = joined.cleanups.drain(..).filter_map(|cleanup| if let Cleanup::Scope(token) = cleanup { Some(token as usize) } else { None }).collect();
@@ -471,14 +493,12 @@ impl Runtime {
             }
             (woken, siblings)
         };
+        self.task_exit(context);
         for task in siblings {
             task.cancel();
         }
-        for task in woken {
-            task.unpark();
-        }
+        Waiter::wake_all(woken);
         self.wake_locks();
-        self.task_exit(context);
     }
 
     /// Answers a poll that asked for a preemption: the task yields, or ends cancelled.
@@ -492,14 +512,14 @@ impl Runtime {
 }
 
 /// The scheduler task of a task of the program.
-fn run_task(runtime: usize, id: usize, body: TaskBody, closure: usize, handle: usize) {
+fn run_task(runtime: usize, id: usize, mutator_id: u64, body: TaskBody, closure: usize, handle: usize) {
     // SAFETY: the runtime outlives the scheduler run that holds its tasks.
     let runtime = unsafe { &*(runtime as *const Runtime) };
     let me = scheduler::current();
     let context = me.context();
     // SAFETY: the context is this task's own block, which nothing else writes yet.
     unsafe { (*context).runtime = runtime as *const Runtime as u64 };
-    runtime.task_enter(context, me.clone(), Some(id));
+    runtime.task_enter_id(context, me.clone(), Some(id), mutator_id);
     if me.is_cancelled() {
         runtime.finish(context, id, TASK_CANCELLED, None);
         return;
@@ -550,6 +570,11 @@ mod tests {
         Runtime::new(ty.table.clone(), faults(), heap)
     }
 
+    /// A single-worker scheduler config for unit tests.
+    fn single_worker() -> scheduler::Config {
+        scheduler::Config { workers: 1, slice: Duration::ZERO, cold_after: None, ..scheduler::Config::new() }
+    }
+
     /// Runs `f` as the main task of a scheduler, as a mutator of the runtime.
     fn run<R: Send + 'static>(config: scheduler::Config, runtime: &Arc<Runtime>, f: impl FnOnce(&Runtime, &mut TaskContext) -> R + Send + 'static) -> R {
         let runtime = runtime.clone();
@@ -587,7 +612,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let (state, result, word) = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let (state, result, word) = run(single_worker(), &rt, move |rt, context| {
             let handle = rt.spawn(context, task, body, 0, None).expect("room");
             let state = rt.await_task(context, TOP, handle);
             (state, handle.word(RESULT), handle.word(STATE))
@@ -601,7 +626,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let seen = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let seen = run(single_worker(), &rt, move |rt, context| {
             let (first, second) = (rt.spawn(context, task, body, 0, None).expect("room"), rt.spawn(context, task, body, 0, None).expect("room"));
             let seen = (first.word(STATE), first.word(NUMBER), second.word(NUMBER), rt.task_is_ready(first));
             rt.await_task(context, TOP, first);
@@ -617,7 +642,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let states = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let states = run(single_worker(), &rt, move |rt, context| {
             let handle = rt.spawn(context, task, body, 0, None).expect("room");
             (rt.await_task(context, TOP, handle), rt.await_task(context, TOP, handle))
         });
@@ -641,7 +666,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let (state, handle_state) = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let (state, handle_state) = run(single_worker(), &rt, move |rt, context| {
             let handle = rt.spawn(context, task, spin, 0, None).expect("room");
             while !STARTED.load(Ordering::SeqCst) {
                 scheduler::yield_now();
@@ -663,7 +688,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let state = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let state = run(single_worker(), &rt, move |rt, context| {
             let handle = rt.spawn(context, task, body, 0, None).expect("room");
             rt.cancel_task(handle);
             rt.await_task(context, TOP, handle)
@@ -683,7 +708,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let (end, done) = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let (end, done) = run(single_worker(), &rt, move |rt, context| {
             let scope = rt.scope_begin(context);
             for _ in 0..3 {
                 rt.spawn(context, task, body, 0, Some(scope)).expect("room");
@@ -710,7 +735,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let (first, second, spinner, culprit) = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let (first, second, spinner, culprit) = run(single_worker(), &rt, move |rt, context| {
             let scope = rt.scope_begin(context);
             let spinner = rt.spawn(context, task, spin, 0, Some(scope)).expect("room");
             while !STARTED.load(Ordering::SeqCst) {
@@ -734,7 +759,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let (state, end) = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let (state, end) = run(single_worker(), &rt, move |rt, context| {
             let scope = rt.scope_begin(context);
             let handle = rt.spawn(context, task, faulting, 0, Some(scope)).expect("room");
             (rt.await_task(context, TOP, handle), rt.scope_end(context, TOP, scope))
@@ -756,7 +781,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let state = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let state = run(single_worker(), &rt, move |rt, context| {
             let scope = rt.scope_begin(context);
             rt.spawn(context, task, faulting, 0, Some(scope)).expect("room");
             while !rt.tasks.lock().expect("the tasks").scopes[scope as usize].cancelled {
@@ -781,7 +806,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let (before, after) = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let (before, after) = run(single_worker(), &rt, move |rt, context| {
             let handle = rt.spawn(context, task, faulting, 0, None).expect("room");
             while !rt.task_is_ready(handle) {
                 scheduler::yield_now();
@@ -804,7 +829,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig { torture: true, ..HeapConfig::default() });
         let (task, node) = (ty.task, ty.node);
-        let (while_pending, after_end) = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let (while_pending, after_end) = run(single_worker(), &rt, move |rt, context| {
             let dead = rt.alloc(context, node, 0).expect("room");
             let closure = rt.alloc(context, node, 0).expect("room");
             let handle = rt.spawn(context, task, waiting, closure.address(), None).expect("room");
@@ -853,7 +878,7 @@ mod tests {
         code.add_frame(FRAME_PC, FrameDescriptor::new(16, vec![0], vec![]).expect("a frame"));
         rt.set_code_map(code);
         let task = ty.task;
-        let config = scheduler::Config { cold_after: compact.then_some(Duration::ZERO), ..scheduler::Config::seeded(3) };
+        let config = scheduler::Config { cold_after: compact.then_some(Duration::ZERO), ..single_worker() };
         let (survived, compacted) = run(config, &rt, move |rt, context| {
             let handle = rt.spawn(context, task, holder, 0, None).expect("room");
             let parked = loop {
@@ -903,7 +928,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task.raw();
-        let seen = run(scheduler::Config::seeded(1), &rt, move |_, context| {
+        let seen = run(single_worker(), &rt, move |_, context| {
             let context = context as *mut TaskContext;
             // SAFETY: the context is this task's own and attached to a live runtime; the handles come from the entries.
             unsafe {
@@ -931,7 +956,7 @@ mod tests {
         let rt = runtime(&ty, HeapConfig::default());
         rt.set_fault_hook(Arc::new(|_| panic!("the program was stopped")));
         let task = ty.task.raw();
-        let (state, message) = run(scheduler::Config::seeded(1), &rt, move |_, context| {
+        let (state, message) = run(single_worker(), &rt, move |_, context| {
             let context = context as *mut TaskContext;
             // SAFETY: as above.
             unsafe {
@@ -954,7 +979,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task.raw();
-        let (state, message) = run(scheduler::Config::seeded(1), &rt, move |_, context| {
+        let (state, message) = run(single_worker(), &rt, move |_, context| {
             let context = context as *mut TaskContext;
             // SAFETY: as above.
             unsafe {
@@ -982,7 +1007,7 @@ mod tests {
         let rt = runtime(&ty, HeapConfig::default());
         rt.set_fault_hook(Arc::new(|_| panic!("the program was stopped")));
         let task = ty.task.raw();
-        let states = run(scheduler::Config::seeded(1), &rt, move |_, context| {
+        let states = run(single_worker(), &rt, move |_, context| {
             let context = context as *mut TaskContext;
             // SAFETY: as above.
             unsafe {
@@ -1019,7 +1044,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         TASK.store(ty.task.raw() as usize, Ordering::SeqCst);
-        let states = run(scheduler::Config::seeded(1), &rt, move |_, context| {
+        let states = run(single_worker(), &rt, move |_, context| {
             let context = context as *mut TaskContext;
             // SAFETY: as above.
             unsafe {
@@ -1052,7 +1077,7 @@ mod tests {
             scheduler::exit()
         }));
         let shared = rt.clone();
-        let outcome = scheduler::Scheduler::new(scheduler::Config::seeded(1)).expect("a scheduler").run_or_exit(move || {
+        let outcome = scheduler::Scheduler::new(single_worker()).expect("a scheduler").run_or_exit(move || {
             let me = scheduler::current();
             let context = me.context();
             // SAFETY: the context is this task's own block.
@@ -1070,15 +1095,16 @@ mod tests {
     fn tasks_sleep_moves_the_scheduler_clock_by_the_milliseconds_and_a_time_of_zero_does_not() {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
-        let elapsed = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let (unmoved_ms, slept_ms) = run(single_worker(), &rt, move |rt, context| {
             let start = scheduler::now();
             rt.sleep_ms(context, TOP, 0);
             rt.sleep_ms(context, TOP, -5);
-            let unmoved = scheduler::now() - start;
-            rt.sleep_ms(context, TOP, 100);
+            let unmoved = (scheduler::now() - start) / NANOS;
+            rt.sleep_ms(context, TOP, 30);
             (unmoved, (scheduler::now() - start) / NANOS)
         });
-        assert_eq!(elapsed, (0, 100));
+        assert!(unmoved_ms < 5, "unmoved_ms={unmoved_ms}");
+        assert!(slept_ms >= 29, "slept_ms={slept_ms}");
     }
 
     #[test]
@@ -1087,22 +1113,24 @@ mod tests {
             // SAFETY: the context is the calling task's own and attached.
             let rt = unsafe { Runtime::of(context) };
             // SAFETY: as above.
-            rt.sleep_ms(unsafe { &mut *context }, TOP, 500);
+            rt.sleep_ms(unsafe { &mut *context }, TOP, 80);
         }
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let got = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let (none, gave_up, at, done, again, total) = run(single_worker(), &rt, move |rt, context| {
             let start = scheduler::now();
             let handle = rt.spawn(context, task, slow, 0, None).expect("room");
             let none = rt.await_task_timeout(context, TOP, handle, 0);
-            let gave_up = rt.await_task_timeout(context, TOP, handle, 100);
+            let gave_up = rt.await_task_timeout(context, TOP, handle, 20);
             let at = (scheduler::now() - start) / NANOS;
             let done = rt.await_task_timeout(context, TOP, handle, 1000);
             let again = rt.await_task_timeout(context, TOP, handle, 0);
             (none, gave_up, at, done, again, (scheduler::now() - start) / NANOS)
         });
-        assert_eq!(got, (TASK_PENDING, TASK_PENDING, 100, TASK_DONE, TASK_DONE, 500));
+        assert_eq!((none, gave_up, done, again), (TASK_PENDING, TASK_PENDING, TASK_DONE, TASK_DONE));
+        assert!(at >= 19, "at={at}");
+        assert!(total >= 79, "total={total}");
     }
 
     #[test]
@@ -1124,7 +1152,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let got = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let got = run(single_worker(), &rt, move |rt, context| {
             let sleeper = rt.spawn(context, task, forever, 0, None).expect("room");
             HANDLE.store(sleeper.address(), Ordering::SeqCst);
             let waiting = rt.spawn(context, task, waiter, 0, None).expect("room");
@@ -1155,7 +1183,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let got = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let got = run(single_worker(), &rt, move |rt, context| {
             let slow = rt.spawn(context, task, slow, 0, None).expect("room");
             let id = Runtime::number(slow);
             let waiters = |rt: &Runtime| rt.tasks.lock().expect("the tasks").recs[id].waiters.len();
@@ -1178,7 +1206,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig { torture: true, ..HeapConfig::default() });
         let task = ty.task;
-        let got = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let got = run(single_worker(), &rt, move |rt, context| {
             let first = rt.spawn(context, task, quiet, 0, None).expect("room");
             let id = Runtime::number(first);
             let name = rt.task_name(id);
@@ -1198,7 +1226,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig::default());
         let task = ty.task;
-        let got = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let got = run(single_worker(), &rt, move |rt, context| {
             let first = rt.spawn(context, task, quiet, 0, None).expect("room");
             let view = rt.alloc(context, task, 0).expect("room");
             view.set_word(NUMBER, first.word(NUMBER));
@@ -1225,7 +1253,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig { torture: true, ..HeapConfig::default() });
         let task = ty.task;
-        let got = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let got = run(single_worker(), &rt, move |rt, context| {
             let first = rt.spawn(context, task, quiet, 0, None).expect("room");
             let old = rt.task_name(Runtime::number(first));
             rt.await_task(context, TOP, first);
@@ -1250,7 +1278,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig { torture: true, ..HeapConfig::default() });
         let task = ty.task;
-        let got = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let got = run(single_worker(), &rt, move |rt, context| {
             let handle = rt.spawn(context, task, faulting, 0, None).expect("room");
             while !rt.task_is_ready(handle) {
                 scheduler::yield_now();
@@ -1267,7 +1295,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig { torture: true, ..HeapConfig::default() });
         let task = ty.task;
-        let got = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let got = run(single_worker(), &rt, move |rt, context| {
             let first = rt.scope_begin(context);
             rt.spawn(context, task, quiet, 0, Some(first)).expect("room");
             let ended = rt.scope_end(context, TOP, first);
@@ -1290,7 +1318,7 @@ mod tests {
         let ty = types();
         let rt = runtime(&ty, HeapConfig { torture: true, ..HeapConfig::default() });
         let task = ty.task;
-        let got = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let got = run(single_worker(), &rt, move |rt, context| {
             let scope = rt.scope_begin(context);
             rt.spawn(context, task, faulting, 0, Some(scope)).expect("room");
             rt.spawn(context, task, faulting, 0, Some(scope)).expect("room");
@@ -1324,7 +1352,7 @@ mod tests {
         let rt = runtime(&ty, HeapConfig::default());
         TASK.store(ty.task.raw() as usize, Ordering::SeqCst);
         let task = ty.task;
-        let (while_running, after) = run(scheduler::Config::seeded(1), &rt, move |rt, context| {
+        let (while_running, after) = run(single_worker(), &rt, move |rt, context| {
             let opener = rt.spawn(context, task, opener, 0, None).expect("room");
             while !OPENED.load(Ordering::SeqCst) || !rt.task_is_ready(opener) {
                 scheduler::yield_now();

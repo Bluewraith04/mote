@@ -2,7 +2,7 @@
 import Stdio from .stdio
 import process_read from ._lib
 
-pub fn failure(code: Int, what: String) -> Error {
+pub fn failure(code: Int, what: String) -> StdError {
     let errno = -code
     var kind = ErrorKind.Other
     var text = "error ${errno}"
@@ -36,7 +36,7 @@ pub fn failure(code: Int, what: String) -> Error {
     } else if errno == 36 {
         text = "file name too long"
     }
-    return Error.new(kind, "${what}: ${text}")
+    return StdError.new(kind, "${what}: ${text}")
 }
 
 pub fn mode_of(stdio: Stdio) -> Int {
@@ -66,7 +66,7 @@ pub fn descriptor(bytes: [UInt8], index: Int) -> Int {
 }
 
 // Every byte a descriptor gives until its end.
-pub fn read_all_from(fd: Int) -> Result<[UInt8], Error> {
+pub fn read_all_from(fd: Int) -> Result<[UInt8], StdError> {
     var all: List<UInt8> = []
     let buffer: [UInt8] = [0; 65536]
     while true {

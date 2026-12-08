@@ -65,8 +65,6 @@ pub(crate) struct Task {
     pub completion: Mutex<Completion>,
     pub finished: Condvar,
     pub panic: Mutex<Option<Box<dyn Any + Send>>>,
-    /// Polls left before the seeded scheduler preempts the task.
-    pub polls_left: AtomicU64,
 }
 
 // SAFETY: the cells are touched by the worker that runs the task, one at a time, handed over through the state machine.

@@ -84,14 +84,14 @@ fn build_spec<Inner>(
     is_switch: Bool,
     is_list: Bool,
     is_optional: Bool
-) -> Result<Spec, Error> {
+) -> Result<Spec, StdError> {
     var details = flag(field_name)
     for each in flags {
         if each.name == field_name { details = each }
     }
     let sk = scalar_info<Inner>()
     if sk == null {
-        return Err(Error.new(ErrorKind.InvalidData, "args: ${type_name}.${field_name} is a ${field_type_name}, which a flag cannot hold"))
+        return Err(StdError.new(ErrorKind.InvalidData, "args: ${type_name}.${field_name} is a ${field_type_name}, which a flag cannot hold"))
     }
     return Ok(Spec {
         index: index,
@@ -109,7 +109,7 @@ fn build_spec<Inner>(
     })
 }
 
-pub fn specs_of<T>(flags: List<Flag>) -> Result<List<Spec>, Error> {
+pub fn specs_of<T>(flags: List<Flag>) -> Result<List<Spec>, StdError> {
     const info = @type_info(T)
     var specs: List<Spec> = []
     comptime if info.kind == Kind.Struct || info.kind == Kind.Class {

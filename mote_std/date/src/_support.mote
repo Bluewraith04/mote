@@ -7,8 +7,8 @@ pub fn modulo(a: Int, b: Int) -> Int {
     return r
 }
 
-pub fn bad(what: String, text: String) -> Error {
-    return Error.new(ErrorKind.InvalidData, "not ${what}: ${text}")
+pub fn bad(what: String, text: String) -> StdError {
+    return StdError.new(ErrorKind.InvalidData, "not ${what}: ${text}")
 }
 
 pub fn all_digits(text: String) -> Bool {
@@ -19,7 +19,7 @@ pub fn all_digits(text: String) -> Bool {
 }
 
 // The digits of a part of fixed width.
-pub fn digits(text: String, width: Int, what: String) -> Result<Int, Error> {
+pub fn digits(text: String, width: Int, what: String) -> Result<Int, StdError> {
     if text.len() != width || !all_digits(text) { return Err(bad(what, text)) }
     return parse_int(text)
 }

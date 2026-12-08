@@ -5,10 +5,10 @@ import Flag from .flag
 import { Slot, Spec, by_long, by_short, is_number, kebab, label, specs_of } from ._spec
 
 // Records a value for a flag; returns the position of the next word.
-fn take(spec: Spec, given: String?, words: List<String>, at: Int, slots: List<Slot>, shown: String) -> Result<Int, Error> {
+fn take(spec: Spec, given: String?, words: List<String>, at: Int, slots: List<Slot>, shown: String) -> Result<Int, StdError> {
     var slot = slots[spec.index]
     if slot.values.len() > 0 && !spec.is_list && !spec.is_switch {
-        return Err(Error.new(ErrorKind.InvalidData, "${shown} is given twice"))
+        return Err(StdError.new(ErrorKind.InvalidData, "${shown} is given twice"))
     }
     if spec.is_switch {
         slot.add(if given == null { "true" } else { given })
@@ -18,16 +18,16 @@ fn take(spec: Spec, given: String?, words: List<String>, at: Int, slots: List<Sl
         slot.add(given)
         return Ok(at)
     }
-    if at >= words.len() { return Err(Error.new(ErrorKind.InvalidData, "${shown} needs a value")) }
+    if at >= words.len() { return Err(StdError.new(ErrorKind.InvalidData, "${shown} needs a value")) }
     slot.add(words[at])
     return Ok(at + 1)
 }
 
-fn bad(shown: String, wanted: String, text: String) -> Error {
-    return Error.new(ErrorKind.InvalidData, "${shown}: expected ${wanted}, not ${text}")
+fn bad(shown: String, wanted: String, text: String) -> StdError {
+    return StdError.new(ErrorKind.InvalidData, "${shown}: expected ${wanted}, not ${text}")
 }
 
-fn int_cast<S>(n: Int, shown: String) -> Result<S, Error> {
+fn int_cast<S>(n: Int, shown: String) -> Result<S, StdError> {
     const info = @type_info(S)
     comptime if info.name == "Int" || info.name == "Int64" { return Ok(n) }
     comptime if info.name == "Int8" {
@@ -45,11 +45,11 @@ fn int_cast<S>(n: Int, shown: String) -> Result<S, Error> {
     } else comptime if info.name == "UInt64" {
         if n >= 0 { return Ok(n as UInt64) }
     }
-    return Err(Error.new(ErrorKind.InvalidData, "${shown}: ${n} does not fit ${info.name}"))
+    return Err(StdError.new(ErrorKind.InvalidData, "${shown}: ${n} does not fit ${info.name}"))
 }
 
 // One value of a scalar type from its text.
-fn scalar<S>(text: String, shown: String) -> Result<S, Error> {
+fn scalar<S>(text: String, shown: String) -> Result<S, StdError> {
     const info = @type_info(S)
     comptime if info.kind == Kind.Bool {
         if text == "true" { return Ok(true) }
@@ -79,7 +79,7 @@ fn scalar<S>(text: String, shown: String) -> Result<S, Error> {
     }
 }
 
-fn value_of<F>(spec: Spec, values: List<String>) -> Result<F, Error> {
+fn value_of<F>(spec: Spec, values: List<String>) -> Result<F, StdError> {
     const info = @type_info(F)
     let shown = label(spec)
     comptime if info.kind == Kind.Optional {
@@ -101,7 +101,7 @@ fn value_of<F>(spec: Spec, values: List<String>) -> Result<F, Error> {
         if values.len() > 0 { return scalar<F>(values[values.len() - 1], shown) }
         comptime if info.kind == Kind.Bool { return Ok(spec.default_text == "true") }
         if spec.default_text != null { return scalar<F>(spec.default_text!, shown) }
-        return Err(Error.new(ErrorKind.InvalidData, "missing ${shown}"))
+        return Err(StdError.new(ErrorKind.InvalidData, "missing ${shown}"))
     }
 }
 
@@ -115,10 +115,10 @@ pub fn help_requested(words: List<String>) -> Bool {
 }
 
 /// A `T` read from the words, which `std.io.args()` gives. Each field is a flag named after it (`max_depth` is `--max-depth`): a `Bool` is a switch, an optional may be left out, a list repeats, an `Int`, `Float`, `String` or an enum of unit variants takes a value as `--port 80` or `--port=80`. `flags` adds short names, help, defaults and positional fields. A missing value, an unknown flag and a value of the wrong kind are an `Err`.
-pub fn parse<T>(words: List<String>, flags: List<Flag> = []) -> Result<T, Error> {
+pub fn parse<T>(words: List<String>, flags: List<Flag> = []) -> Result<T, StdError> {
     const info = @type_info(T)
     comptime if info.kind != Kind.Struct && info.kind != Kind.Class {
-        return Err(Error.new(ErrorKind.InvalidData, "args: ${info.name} is not a struct or class"))
+        return Err(StdError.new(ErrorKind.InvalidData, "args: ${info.name} is not a struct or class"))
     } else {
         let specs = specs_of<T>(flags)?
         var slots: List<Slot> = []
@@ -139,14 +139,14 @@ pub fn parse<T>(words: List<String>, flags: List<Flag> = []) -> Result<T, Error>
                 let name = (if cut == null { body } else { body.slice(0, cut) }).to_string()
                 let given: String? = if cut == null { null } else { body.slice(cut + 1, body.len()).to_string() }
                 let spec = by_long(specs, name)
-                if spec == null { return Err(Error.new(ErrorKind.InvalidData, "unknown flag --${name}")) }
+                if spec == null { return Err(StdError.new(ErrorKind.InvalidData, "unknown flag --${name}")) }
                 at = take(spec, given, words, at, slots, "--" + name)?
             } else {
                 var place = 1
                 while place < word.len() {
                     let letter = word.slice(place, place + 1).to_string()
                     let spec = by_short(specs, letter)
-                    if spec == null { return Err(Error.new(ErrorKind.InvalidData, "unknown flag -${letter}")) }
+                    if spec == null { return Err(StdError.new(ErrorKind.InvalidData, "unknown flag -${letter}")) }
                     if spec.is_switch {
                         at = take(spec, null, words, at, slots, "-" + letter)?
                         place = place + 1
@@ -170,7 +170,7 @@ pub fn parse<T>(words: List<String>, flags: List<Flag> = []) -> Result<T, Error>
             }
         }
         if next < positionals.len() {
-            return Err(Error.new(ErrorKind.InvalidData, "unexpected argument ${positionals[next]}"))
+            return Err(StdError.new(ErrorKind.InvalidData, "unexpected argument ${positionals[next]}"))
         }
         var out: T = @__default<T>()
         comptime for f in @fields(T) {

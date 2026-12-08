@@ -1,0 +1,416 @@
+// Pure-Mote TypeGPU-style shader builder emitting inspectable WGSL.
+
+import { Expr } from .expr
+import { BIND_STORAGE_READ, BIND_STORAGE_RW, BIND_UNIFORM, BindEntryDesc, wgsl_short_name, wgsl_struct, wgsl_type_name } from .schema
+import { Vec2f, Vec3f, Vec4f, Vec2u, Vec3u, Vec4u, Vec2i, Vec3i, Vec4i } from .types
+
+/// Mutable WGSL `var` slot inside a shader function.
+pub class Var<T> {
+    name: String
+    var builder: ShaderBuilder
+
+    pub fn val(self) -> Expr<T> {
+        return Expr<T> { code: self.name }
+    }
+
+    pub fn set(var self, v: Expr<T>) {
+        self.builder.emit("${self.name} = ${v.code};")
+    }
+
+    pub fn add_assign(var self, v: Expr<T>) {
+        self.builder.emit("${self.name} += ${v.code};")
+    }
+
+    pub fn sub_assign(var self, v: Expr<T>) {
+        self.builder.emit("${self.name} -= ${v.code};")
+    }
+
+    pub fn mul_assign(var self, v: Expr<T>) {
+        self.builder.emit("${self.name} *= ${v.code};")
+    }
+
+    pub fn fma_assign(var self, a: Expr<T>, b: Expr<T>) {
+        self.builder.emit("${self.name} = fma(${a.code}, ${b.code}, ${self.name});")
+    }
+}
+
+/// Typed storage buffer view (`var<storage, read>` or `var<storage, read_write>`).
+pub class StorageView<T> {
+    name: String
+    writable: Bool
+    var builder: ShaderBuilder
+
+    pub fn __getitem__(self, idx: Expr<UInt32>) -> Expr<T> {
+        return Expr<T> { code: "${self.name}[${idx.code}]" }
+    }
+
+    pub fn set(var self, idx: Expr<UInt32>, val: Expr<T>) {
+        if !self.writable {
+            @fault("cannot write to read-only StorageView")
+        }
+        self.builder.emit("${self.name}[${idx.code}] = ${val.code};")
+    }
+
+    pub fn __setitem__(var self, idx: Expr<UInt32>, val: Expr<T>) {
+        self.set(idx, val)
+    }
+}
+
+/// Typed uniform struct view (`var<uniform>`).
+pub class UniformView<T> {
+    name: String
+
+    pub fn get_f32(self, field: String) -> Expr<Float32> {
+        return Expr<Float32> { code: "${self.name}.${field}" }
+    }
+
+    pub fn get_u32(self, field: String) -> Expr<UInt32> {
+        return Expr<UInt32> { code: "${self.name}.${field}" }
+    }
+
+    pub fn get_i32(self, field: String) -> Expr<Int32> {
+        return Expr<Int32> { code: "${self.name}.${field}" }
+    }
+
+    pub fn get_vec4f(self, field: String) -> Expr<Vec4f> {
+        return Expr<Vec4f> { code: "${self.name}.${field}" }
+    }
+}
+
+/// Workgroup shared memory array (`var<workgroup> name: array<T, N>;`).
+pub class WorkgroupArray<T> {
+    name: String
+    var builder: ShaderBuilder
+
+    pub fn __getitem__(self, idx: Expr<UInt32>) -> Expr<T> {
+        return Expr<T> { code: "${self.name}[${idx.code}]" }
+    }
+
+    pub fn set(var self, idx: Expr<UInt32>, val: Expr<T>) {
+        self.builder.emit("${self.name}[${idx.code}] = ${val.code};")
+    }
+
+    pub fn __setitem__(var self, idx: Expr<UInt32>, val: Expr<T>) {
+        self.set(idx, val)
+    }
+}
+
+/// Pure-Mote WGSL shader IR builder.
+pub class ShaderBuilder {
+    stage: String
+    entry_name: String
+    wx: Int
+    wy: Int
+    wz: Int
+    var next_id: Int
+    var indent: Int
+    var structs: List<String>
+    var struct_names: List<String>
+    var bindings_wgsl: List<String>
+    var binding_descs: List<BindEntryDesc>
+    var workgroups_wgsl: List<String>
+    var body_lines: List<String>
+
+    pub fn new(stage: String, entry_name: String, wx: Int, wy: Int, wz: Int) -> ShaderBuilder {
+        return ShaderBuilder {
+            stage: stage,
+            entry_name: entry_name,
+            wx: wx,
+            wy: wy,
+            wz: wz,
+            next_id: 0,
+            indent: 1,
+            structs: List.new(),
+            struct_names: List.new(),
+            bindings_wgsl: List.new(),
+            binding_descs: List.new(),
+            workgroups_wgsl: List.new(),
+            body_lines: List.new(),
+        }
+    }
+
+    fn fresh(var self, prefix: String) -> String {
+        let id = self.next_id
+        self.next_id += 1
+        return "${prefix}_${id}"
+    }
+
+    pub fn emit(var self, line: String) {
+        var pad = ""
+        var i = 0
+        while i < self.indent {
+            pad = pad + "    "
+            i += 1
+        }
+        self.body_lines.push(pad + line)
+    }
+
+    fn ensure_struct(var self, name: String, def: String) {
+        for existing in self.struct_names {
+            if existing == name {
+                return
+            }
+        }
+        self.struct_names.push(name)
+        self.structs.push(def)
+    }
+
+    pub fn uniform<T>(var self, group: Int, binding: Int) -> UniformView<T> {
+        let sname = wgsl_short_name(@type_name(T))
+        let sdef = wgsl_struct<T>(sname)
+        self.ensure_struct(sname, sdef)
+        let vname = self.fresh("u")
+        self.bindings_wgsl.push("@group(${group}) @binding(${binding}) var<uniform> ${vname}: ${sname};")
+        self.binding_descs.push(BindEntryDesc {
+            group: group,
+            binding: binding,
+            kind: BIND_UNIFORM,
+            name: vname,
+            wgsl_type: sname,
+            struct_def: sdef,
+        })
+        return UniformView<T> { name: vname }
+    }
+
+    pub fn storage_read<T>(var self, group: Int, binding: Int) -> StorageView<T> {
+        let wty = "array<" + wgsl_type_name(@type_name(T)) + ">"
+        let vname = self.fresh("buf")
+        self.bindings_wgsl.push("@group(${group}) @binding(${binding}) var<storage, read> ${vname}: ${wty};")
+        self.binding_descs.push(BindEntryDesc {
+            group: group,
+            binding: binding,
+            kind: BIND_STORAGE_READ,
+            name: vname,
+            wgsl_type: wty,
+            struct_def: null,
+        })
+        return StorageView<T> { name: vname, writable: false, builder: self }
+    }
+
+    pub fn storage_rw<T>(var self, group: Int, binding: Int) -> StorageView<T> {
+        let wty = "array<" + wgsl_type_name(@type_name(T)) + ">"
+        let vname = self.fresh("buf")
+        self.bindings_wgsl.push("@group(${group}) @binding(${binding}) var<storage, read_write> ${vname}: ${wty};")
+        self.binding_descs.push(BindEntryDesc {
+            group: group,
+            binding: binding,
+            kind: BIND_STORAGE_RW,
+            name: vname,
+            wgsl_type: wty,
+            struct_def: null,
+        })
+        return StorageView<T> { name: vname, writable: true, builder: self }
+    }
+
+    pub fn workgroup_array<T>(var self, len: Int) -> WorkgroupArray<T> {
+        let wty = wgsl_type_name(@type_name(T))
+        let vname = self.fresh("wg")
+        self.workgroups_wgsl.push("var<workgroup> ${vname}: array<${wty}, ${len}>;")
+        return WorkgroupArray<T> { name: vname, builder: self }
+    }
+
+    pub fn lit_f32(self, v: Float32) -> Expr<Float32> {
+        return Expr<Float32> { code: "f32(${v})" }
+    }
+
+    pub fn lit_u32(self, v: UInt32) -> Expr<UInt32> {
+        return Expr<UInt32> { code: "${v}u" }
+    }
+
+    pub fn lit_i32(self, v: Int32) -> Expr<Int32> {
+        return Expr<Int32> { code: "${v}i" }
+    }
+
+    pub fn var_f32(var self, init: Float32) -> Var<Float32> {
+        let vname = self.fresh("v")
+        self.emit("var ${vname}: f32 = f32(${init});")
+        return Var<Float32> { name: vname, builder: self }
+    }
+
+    pub fn var_u32(var self, init: UInt32) -> Var<UInt32> {
+        let vname = self.fresh("v")
+        self.emit("var ${vname}: u32 = ${init}u;")
+        return Var<UInt32> { name: vname, builder: self }
+    }
+
+    pub fn var_i32(var self, init: Int32) -> Var<Int32> {
+        let vname = self.fresh("v")
+        self.emit("var ${vname}: i32 = ${init}i;")
+        return Var<Int32> { name: vname, builder: self }
+    }
+
+    pub fn let_<T>(var self, v: Expr<T>) -> Expr<T> {
+        let name = self.fresh("l")
+        self.emit("let ${name} = ${v.code};")
+        return Expr<T> { code: name }
+    }
+
+    pub fn var_vec4f(var self, x: Float32, y: Float32, z: Float32, w: Float32) -> Var<Vec4f> {
+        let vname = self.fresh("v")
+        self.emit("var ${vname}: vec4<f32> = vec4<f32>(f32(${x}), f32(${y}), f32(${z}), f32(${w}));")
+        return Var<Vec4f> { name: vname, builder: self }
+    }
+
+    pub fn var_vec4f_zero(var self) -> Var<Vec4f> {
+        let vname = self.fresh("v")
+        self.emit("var ${vname}: vec4<f32> = vec4<f32>(0.0);")
+        return Var<Vec4f> { name: vname, builder: self }
+    }
+
+    pub fn vec4f_splat(self, v: Expr<Float32>) -> Expr<Vec4f> {
+        return Expr<Vec4f> { code: "vec4<f32>(${v.code})" }
+    }
+
+    pub fn vec4f_zero(self) -> Expr<Vec4f> {
+        return Expr<Vec4f> { code: "vec4<f32>(0.0)" }
+    }
+
+    pub fn fma_f32(self, a: Expr<Float32>, b: Expr<Float32>, c: Expr<Float32>) -> Expr<Float32> {
+        return Expr<Float32> { code: "fma(${a.code}, ${b.code}, ${c.code})" }
+    }
+
+    pub fn fma_vec4f(self, a: Expr<Vec4f>, b: Expr<Vec4f>, c: Expr<Vec4f>) -> Expr<Vec4f> {
+        return Expr<Vec4f> { code: "fma(${a.code}, ${b.code}, ${c.code})" }
+    }
+
+    pub fn global_invocation_id(self) -> Expr<Vec3u> {
+        return Expr<Vec3u> { code: "gid" }
+    }
+
+    pub fn local_invocation_id(self) -> Expr<Vec3u> {
+        return Expr<Vec3u> { code: "lid" }
+    }
+
+    pub fn workgroup_id(self) -> Expr<Vec3u> {
+        return Expr<Vec3u> { code: "wid" }
+    }
+
+    pub fn if_(var self, cond: Expr<Bool>, then_fn: fn() -> Null) {
+        self.emit("if (${cond.code}) {")
+        self.indent += 1
+        then_fn()
+        self.indent -= 1
+        self.emit("}")
+    }
+
+    pub fn if_else(var self, cond: Expr<Bool>, then_fn: fn() -> Null, else_fn: fn() -> Null) {
+        self.emit("if (${cond.code}) {")
+        self.indent += 1
+        then_fn()
+        self.indent -= 1
+        self.emit("} else {")
+        self.indent += 1
+        else_fn()
+        self.indent -= 1
+        self.emit("}")
+    }
+
+    pub fn for_range(var self, start: UInt32, end_expr: Expr<UInt32>, body: fn(Expr<UInt32>) -> Null) {
+        let iv = self.fresh("i")
+        self.emit("for (var ${iv}: u32 = ${start}u; ${iv} < ${end_expr.code}; ${iv} = ${iv} + 1u) {")
+        self.indent += 1
+        body(Expr<UInt32> { code: iv })
+        self.indent -= 1
+        self.emit("}")
+    }
+
+    pub fn while_(var self, cond: Expr<Bool>, body: fn() -> Null) {
+        self.emit("while (${cond.code}) {")
+        self.indent += 1
+        body()
+        self.indent -= 1
+        self.emit("}")
+    }
+
+    pub fn break_(var self) { self.emit("break;") }
+    pub fn continue_(var self) { self.emit("continue;") }
+    pub fn return_(var self) { self.emit("return;") }
+    pub fn return_val<T>(var self, v: Expr<T>) { self.emit("return ${v.code};") }
+    pub fn workgroup_barrier(var self) { self.emit("workgroupBarrier();") }
+    pub fn storage_barrier(var self) { self.emit("storageBarrier();") }
+    pub fn raw_stmt(var self, stmt: String) { self.emit(stmt) }
+    pub fn raw_expr<T>(self, code: String) -> Expr<T> { return Expr<T> { code: code } }
+
+    pub fn build(self) -> ShaderSpec {
+        var wgsl = ""
+        for s in self.structs {
+            wgsl = wgsl + s + "\n\n"
+        }
+        for b in self.bindings_wgsl {
+            wgsl = wgsl + b + "\n"
+        }
+        if self.bindings_wgsl.len() > 0 {
+            wgsl = wgsl + "\n"
+        }
+        for w in self.workgroups_wgsl {
+            wgsl = wgsl + w + "\n"
+        }
+        if self.workgroups_wgsl.len() > 0 {
+            wgsl = wgsl + "\n"
+        }
+        if self.stage == "compute" {
+            wgsl = wgsl + "@compute @workgroup_size(${self.wx}, ${self.wy}, ${self.wz})\n"
+            wgsl = wgsl + "fn ${self.entry_name}(\n"
+            wgsl = wgsl + "    @builtin(global_invocation_id) gid: vec3<u32>,\n"
+            wgsl = wgsl + "    @builtin(local_invocation_id) lid: vec3<u32>,\n"
+            wgsl = wgsl + "    @builtin(workgroup_id) wid: vec3<u32>,\n"
+            wgsl = wgsl + ") {\n"
+        } else if self.stage == "vertex" {
+            wgsl = wgsl + "@vertex\n"
+            wgsl = wgsl + "fn ${self.entry_name}(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {\n"
+        } else {
+            wgsl = wgsl + "@fragment\n"
+            wgsl = wgsl + "fn ${self.entry_name}() -> @location(0) vec4<f32> {\n"
+        }
+        for line in self.body_lines {
+            wgsl = wgsl + line + "\n"
+        }
+        wgsl = wgsl + "}\n"
+        return ShaderSpec {
+            wgsl: wgsl,
+            entry: self.entry_name,
+            binding_descs: self.binding_descs,
+            wx: self.wx,
+            wy: self.wy,
+            wz: self.wz,
+        }
+    }
+}
+
+/// Compiled shader specification containing WGSL source and derived binding descriptors.
+pub class ShaderSpec {
+    pub wgsl: String
+    pub entry: String
+    pub binding_descs: List<BindEntryDesc>
+    pub wx: Int
+    pub wy: Int
+    pub wz: Int
+
+    pub fn to_wgsl(self) -> String { return self.wgsl }
+    pub fn entry_point(self) -> String { return self.entry }
+    pub fn bindings(self) -> List<BindEntryDesc> { return self.binding_descs }
+    pub fn workgroup_x(self) -> Int { return self.wx }
+    pub fn workgroup_y(self) -> Int { return self.wy }
+    pub fn workgroup_z(self) -> Int { return self.wz }
+}
+
+/// Builds a compute shader with workgroup dimensions `(wx, wy, wz)`.
+pub fn compute(wx: Int, wy: Int, wz: Int, body: fn(var ShaderBuilder) -> Null) -> ShaderSpec {
+    var s = ShaderBuilder.new("compute", "main", wx, wy, wz)
+    body(s)
+    return s.build()
+}
+
+/// Builds a vertex shader skeleton.
+pub fn vertex(body: fn(var ShaderBuilder) -> Null) -> ShaderSpec {
+    var s = ShaderBuilder.new("vertex", "vs_main", 1, 1, 1)
+    body(s)
+    return s.build()
+}
+
+/// Builds a fragment shader skeleton.
+pub fn fragment(body: fn(var ShaderBuilder) -> Null) -> ShaderSpec {
+    var s = ShaderBuilder.new("fragment", "fs_main", 1, 1, 1)
+    body(s)
+    return s.build()
+}

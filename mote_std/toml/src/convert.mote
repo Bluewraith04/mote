@@ -3,7 +3,7 @@ import { Json, encode as encode_json } from json
 import Toml from ._value
 import invalid from ._call
 
-fn table_from_json(members: List<(String, Json)>, path: String) -> Result<Toml, Error> {
+fn table_from_json(members: List<(String, Json)>, path: String) -> Result<Toml, StdError> {
     var out: List<(String, Toml)> = []
     for (name, inner) in members {
         if !inner.is_null() { out.push((name, from_json(inner, path + "." + name)?)) }
@@ -11,7 +11,7 @@ fn table_from_json(members: List<(String, Json)>, path: String) -> Result<Toml, 
     return Ok(Toml.Table(out))
 }
 
-fn array_from_json(items: List<Json>, path: String) -> Result<Toml, Error> {
+fn array_from_json(items: List<Json>, path: String) -> Result<Toml, StdError> {
     var out: List<Toml> = []
     var index = 0
     for inner in items {
@@ -22,7 +22,7 @@ fn array_from_json(items: List<Json>, path: String) -> Result<Toml, Error> {
 }
 
 // The value a JSON tree is; a member that is null is left out, as TOML has no null.
-fn from_json(json: Json, path: String) -> Result<Toml, Error> {
+fn from_json(json: Json, path: String) -> Result<Toml, StdError> {
     return match json {
         Json.Object(members) => table_from_json(members, path)
         Json.Array(items) => array_from_json(items, path)
@@ -35,21 +35,21 @@ fn from_json(json: Json, path: String) -> Result<Toml, Error> {
 }
 
 /// The value of a `T`, as `json.encode` reads it: a record is a table of its fields, an optional field that is null is left out, and a null anywhere else is an `Err`.
-pub fn encode<T>(value: T) -> Result<Toml, Error> {
+pub fn encode<T>(value: T) -> Result<Toml, StdError> {
     return from_json(encode_json(value)?, "$")
 }
 
 /// `to_toml()` on any type that lists it.
 pub trait ToToml {
-    fn to_toml(self) -> Result<Toml, Error> { return encode(self) }
+    fn to_toml(self) -> Result<Toml, StdError> { return encode(self) }
 }
 
 /// The `T` a table holds, as `json.decode` reads it; a date-time is read as text.
-pub fn decode<T>(value: Toml) -> Result<T, Error> {
+pub fn decode<T>(value: Toml) -> Result<T, StdError> {
     return value.decode<T>()
 }
 
 /// `T.from_toml(value)` on any type that lists it.
 pub trait FromToml {
-    fn from_toml(value: Toml) -> Result<Self, Error> { return value.decode() }
+    fn from_toml(value: Toml) -> Result<Self, StdError> { return value.decode() }
 }

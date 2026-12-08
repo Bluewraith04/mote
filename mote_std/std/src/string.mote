@@ -1,6 +1,7 @@
 // String views and functions over strings.
-import Span from std.collections
-import { Clone, Debug, Display, Eq, Ord } from std.traits
+import std.bytes.{ Bytes }
+import std.collections.{ Span }
+import std.traits.{ Clone, Debug, Display, Eq, Ord }
 
 fn str_is_ascii_space(b: UInt8) -> Bool {
     return b == 32 || (b >= 9 && b <= 13)
@@ -222,20 +223,46 @@ pub struct StrView: (Display, Debug, Eq, Ord, Clone) {
     }
 
     pub fn clone(self) -> StrView { return self }
+    pub fn bytes(self) -> [UInt8] { return self.as_bytes().to_array() }
+    pub fn to_lower(self) -> String { return @__string_to_lower(self.to_string()) }
+    pub fn to_upper(self) -> String { return @__string_to_upper(self.to_string()) }
+    pub fn replace(self, target: StrView, replacement: StrView) -> String { return @__string_replace(self.to_string(), target.to_string(), replacement.to_string()) }
+    pub fn repeat(self, count: Int) -> String { return @__string_repeat(self.to_string(), count) }
+    pub fn split_once(self, sep: StrView) -> (StrView, StrView)? {
+        return match self.find(sep) {
+            Some(at) => Some((self.slice(0, at), self.slice(at + sep.length, self.length)))
+            None => None
+        }
+    }
+    pub fn rsplit_once(self, sep: StrView) -> (StrView, StrView)? {
+        return match self.rfind(sep) {
+            Some(at) => Some((self.slice(0, at), self.slice(at + sep.length, self.length)))
+            None => None
+        }
+    }
+    pub fn parse_int(self) -> Result<Int, StdError> { return parse_int(self) }
+    pub fn parse_float(self) -> Result<Float, StdError> { return parse_float(self) }
     pub fn to_string(self) -> String { return @__string_slice(self.source, self.start, self.start + self.length) }
     pub fn debug(self) -> String { return self.to_string() }
 }
 
 pub fn join(parts: Span<String>, separator: StrView) -> String {
-    let sep = separator.to_string()
-    var out = ""
-    var first = true
-    for part in parts {
-        if !first { out = out + sep }
-        out = out + part
-        first = false
+    if parts.is_empty() { return "" }
+    var total = separator.len() * (parts.len() - 1)
+    var i = 0
+    while i < parts.len() {
+        total += parts.get(i).len()
+        i += 1
     }
-    return out
+    var buf = Bytes.with_capacity(total)
+    let sep_bytes = separator.as_bytes()
+    i = 0
+    while i < parts.len() {
+        if i > 0 { buf.extend(sep_bytes) }
+        buf.extend(parts.get(i).byte_span())
+        i += 1
+    }
+    return buf.to_string() ?? ""
 }
 
 pub fn lines(s: StrView) -> List<String> {
@@ -249,22 +276,31 @@ pub fn lines(s: StrView) -> List<String> {
 pub fn is_blank(s: StrView) -> Bool { return s.trim().is_empty() }
 
 pub fn pad_start(s: StrView, width: Int, pad: StrView) -> String {
-    var out = s.to_string()
-    let p = pad.to_string()
-    while out.len() < width { out = p + out }
-    return out
+    if pad.is_empty() || s.len() >= width { return s.to_string() }
+    let deficit = width - s.len()
+    let plen = pad.len()
+    let reps = (deficit + plen - 1) / plen
+    var buf = Bytes.with_capacity(reps * plen + s.len())
+    let pbytes = pad.as_bytes()
+    var i = 0
+    while i < reps {
+        buf.extend(pbytes)
+        i += 1
+    }
+    buf.extend(s.as_bytes())
+    return buf.to_string() ?? s.to_string()
 }
 
-pub fn parse_int(s: StrView) -> Result<Int, Error> {
+pub fn parse_int(s: StrView) -> Result<Int, StdError> {
     let text = s.to_string()
     let value = @__parse_int(text)
-    if value == null { return Err(Error.new(InvalidData, "not an integer: ${text}")) }
+    if value == null { return Err(StdError.new(InvalidData, "not an integer: ${text}")) }
     return Ok(value)
 }
 
-pub fn parse_float(s: StrView) -> Result<Float, Error> {
+pub fn parse_float(s: StrView) -> Result<Float, StdError> {
     let text = s.to_string()
     let value = @__parse_float(text)
-    if value == null { return Err(Error.new(InvalidData, "not a number: ${text}")) }
+    if value == null { return Err(StdError.new(InvalidData, "not a number: ${text}")) }
     return Ok(value)
 }

@@ -6,4 +6,4 @@ pub import decode_input from .input
 pub import { Size, Terminal } from .terminal
 pub import Pty from .pty
 pub import { clear_line, clear_screen, disable_mouse, enable_mouse, enter_alternate_screen, hide_cursor, leave_alternate_screen, move_to, show_cursor } from .screen
-pub import { Color, Span, Style, bg, bold, dim, fg, italic, paint, reset_style, reverse, underline } from .style
+pub import { Color, Style, StyledSpan, bg, bold, dim, fg, italic, paint, reset_style, reverse, underline } from .style

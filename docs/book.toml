@@ -1,0 +1,14 @@
+[book]
+title = "Mote Documentation"
+description = "Language guide, semantics, and library reference for Mote."
+language = "en"
+src = "."
+
+[build]
+build-dir = "../target/docs-site"
+create-missing = false
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/Bluewraith04/mote"

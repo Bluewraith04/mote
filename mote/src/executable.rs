@@ -33,11 +33,21 @@ fn failure(message: impl std::fmt::Display) -> Failure {
 
 /// The relocatable object file of the program's start-up and `main`.
 pub fn object(pipeline: &mut Pipeline) -> Result<Vec<u8>, Failure> {
-    object_of(pipeline, EntryKind::Main)
+    object_with(pipeline, "speed_and_size")
+}
+
+/// Like `object`, with an explicit Cranelift `opt_level`.
+pub fn object_with(pipeline: &mut Pipeline, opt_level: &str) -> Result<Vec<u8>, Failure> {
+    object_of_with(pipeline, EntryKind::Main, opt_level)
 }
 
 /// The relocatable object file of the program's start-up and one entry.
 pub fn object_of(pipeline: &mut Pipeline, kind: EntryKind) -> Result<Vec<u8>, Failure> {
+    object_of_with(pipeline, kind, "speed_and_size")
+}
+
+/// Like `object_of`, with an explicit Cranelift `opt_level`.
+pub fn object_of_with(pipeline: &mut Pipeline, kind: EntryKind, opt_level: &str) -> Result<Vec<u8>, Failure> {
     let error_text = pipeline.error_text.as_ref().and_then(|instance| pipeline.module.function(instance));
     let archives = archives(pipeline);
     let libraries = library_files(pipeline).into_iter().zip(archives).map(|(file, archive)| ObjectLibrary { file, archive: archive.is_some() }).collect();
@@ -48,7 +58,7 @@ pub fn object_of(pipeline: &mut Pipeline, kind: EntryKind) -> Result<Vec<u8>, Fa
         let name = &map.file(at.file).name;
         Some((name.strip_prefix(&root).unwrap_or(name).to_string(), at.line, at.column))
     };
-    mote_codegen::compile_object(&pipeline.module, &mut pipeline.program, &pipeline.interner, kind, error_text, libraries, &resolve).map_err(compile_failure)
+    mote_codegen::compile_object_with(&pipeline.module, &mut pipeline.program, &pipeline.interner, kind, error_text, libraries, &resolve, opt_level).map_err(compile_failure)
 }
 
 /// The archive of each library of the program, in the order of its link table.
@@ -86,7 +96,12 @@ fn linker() -> Option<&'static str> {
 
 /// Writes the object to a directory of its own, links it with the runtime and the system libraries, and leaves the executable at `out`.
 pub fn link(pipeline: &mut Pipeline, out: &Path) -> Result<(), Failure> {
-    link_entry(pipeline, EntryKind::Main, out)?;
+    link_with(pipeline, out, "speed_and_size")
+}
+
+/// Like `link`, with an explicit Cranelift `opt_level`.
+pub fn link_with(pipeline: &mut Pipeline, out: &Path, opt_level: &str) -> Result<(), Failure> {
+    link_entry_with(pipeline, EntryKind::Main, out, opt_level)?;
     copy_libraries(pipeline, out)
 }
 
@@ -197,6 +212,8 @@ fn invoke_linker(out: &Path, object_file: &Path, archives: &[PathBuf], fallback_
         "shell32.lib",
         "advapi32.lib",
         "ole32.lib",
+        "oleaut32.lib",
+        "d3dcompiler.lib",
         "comdlg32.lib",
         "ws2_32.lib",
         "bcrypt.lib",
@@ -207,6 +224,11 @@ fn invoke_linker(out: &Path, object_file: &Path, archives: &[PathBuf], fallback_
         "ntdll.lib",
         "synchronization.lib",
         "iphlpapi.lib",
+        // SDL3 in the static `pane.lib`.
+        "imm32.lib",
+        "version.lib",
+        "uuid.lib",
+        "setupapi.lib",
         "legacy_stdio_definitions.lib",
         "msvcrt.lib",
         "vcruntime.lib",
@@ -221,7 +243,10 @@ fn invoke_linker(out: &Path, object_file: &Path, archives: &[PathBuf], fallback_
     for init in fallback_inits {
         command.arg(format!("/ALTERNATENAME:{init}=mote_init_noop"));
     }
-    command.arg(object_file).args(archives).arg(runtime).args(WIN_LIBS);
+    if !archives.is_empty() {
+        command.arg("/FORCE:MULTIPLE");
+    }
+    command.arg(object_file).arg(runtime).args(archives).args(WIN_LIBS);
     let output = command.output().map_err(|error| failure(format!("cannot run `{}`: {error}", linker_exe.display())))?;
     if output.status.success() {
         Ok(())
@@ -246,7 +271,12 @@ fn invoke_linker(out: &Path, object_file: &Path, archives: &[PathBuf], _fallback
 
 /// Like `link`, for one entry such as a `test` block.
 pub fn link_entry(pipeline: &mut Pipeline, kind: EntryKind, out: &Path) -> Result<(), Failure> {
-    let object = object_of(pipeline, kind)?;
+    link_entry_with(pipeline, kind, out, "speed_and_size")
+}
+
+/// Like `link_entry`, with an explicit Cranelift `opt_level`.
+pub fn link_entry_with(pipeline: &mut Pipeline, kind: EntryKind, out: &Path, opt_level: &str) -> Result<(), Failure> {
+    let object = object_of_with(pipeline, kind, opt_level)?;
     let archives: Vec<PathBuf> = archives(pipeline).into_iter().flatten().collect();
     #[cfg(target_os = "windows")]
     let fallback_inits = missing_inits(pipeline);

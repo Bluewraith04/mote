@@ -40,12 +40,12 @@ pub use host::{header as host_header, MoteHost, MotePort, PUSH_CLOSED, PUSH_FULL
 pub use kind::{Element, Field, Kind, Object, PairPayload, Slot, TypeId, Variant};
 pub use layout::{
     align_up, Layout, BOX_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET, CLOSURE_CODE_OFFSET, ELEMENTS_OFFSET, HEADER_SIZE, LENGTH_OFFSET,
-    LIST_BUFFER_OFFSET, LIST_CAPACITY_OFFSET, PAIR_PAYLOAD_OFFSET, WORD,
+    LIST_BUFFER_OFFSET, LIST_CAPACITY_OFFSET, PAIR_PAYLOAD_OFFSET, TRAIT_OBJ_DATA_OFFSET, WORD,
 };
 pub use meta::{Carries, Described, Meta, Reflected, Shown};
-pub use native::{CParam, CType, LinkImage, LinkTable, LinkedFn, NativeSig};
+pub use native::{struct_pass, CParam, CType, LinkImage, LinkTable, LinkedFn, NativeSig, RegClass, StructPass};
 pub use object::{
-    DIRECTORY_CODE, DIRECTORY_DEBUG, DIRECTORY_FAILURE, DIRECTORY_FAULTS, DIRECTORY_FLAGS, DIRECTORY_FLAG_SINGLE_THREADED, DIRECTORY_INITS,
+    DIRECTORY_CODE, DIRECTORY_DEBUG, DIRECTORY_FAILURE, DIRECTORY_FAULTS, DIRECTORY_INITS,
     DIRECTORY_LINK, DIRECTORY_META, DIRECTORY_NATIVES, DIRECTORY_TYPES, DIRECTORY_WORDS, DIRECTORY_WORDS_OF_CODE,
 };
 pub use passing::{passing, Passing, MAX_PASSED_SCALARS};

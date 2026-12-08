@@ -23,25 +23,31 @@ extend<T> Option<T> {
             None => @fault("unwrap on None")
         }
     }
+    pub fn expect(self, message: String) -> T {
+        return match self {
+            Some(value) => value
+            None => @fault(message)
+        }
+    }
     pub fn unwrap_or(self, fallback: T) -> T {
         return match self {
             Some(value) => value
             None => fallback
         }
     }
-    pub fn unwrap_or_else(self, make: () -> T) -> T {
+    pub fn unwrap_or_else(self, make: fn() -> T) -> T {
         return match self {
             Some(value) => value
             None => make()
         }
     }
-    pub fn map<U>(self, change: (T) -> U) -> U? {
+    pub fn map<U>(self, change: fn(T) -> U) -> U? {
         return match self {
             Some(value) => Some(change(value))
             None => None
         }
     }
-    pub fn and_then<U>(self, next: (T) -> U?) -> U? {
+    pub fn and_then<U>(self, next: fn(T) -> U?) -> U? {
         return match self {
             Some(value) => next(value)
             None => None
@@ -77,25 +83,49 @@ pub enum Result<T, E> {
             Err(_) => @fault("unwrap on Err")
         }
     }
+    pub fn expect(self, message: String) -> T {
+        return match self {
+            Ok(value) => value
+            Err(_) => @fault(message)
+        }
+    }
     pub fn unwrap_or(self, fallback: T) -> T {
         return match self {
             Ok(value) => value
             Err(_) => fallback
         }
     }
-    pub fn unwrap_or_else(self, make: () -> T) -> T {
+    pub fn unwrap_or_else(self, make: fn() -> T) -> T {
         return match self {
             Ok(value) => value
             Err(_) => make()
         }
     }
-    pub fn map<U>(self, change: (T) -> U) -> Result<U, E> {
+    pub fn map<U>(self, change: fn(T) -> U) -> Result<U, E> {
         return match self {
             Ok(value) => Ok(change(value))
             Err(reason) => Err(reason)
         }
     }
-    pub fn and_then<U>(self, next: (T) -> Result<U, E>) -> Result<U, E> {
+    pub fn map_err<F>(self, change: fn(E) -> F) -> Result<T, F> {
+        return match self {
+            Ok(value) => Ok(value)
+            Err(reason) => Err(change(reason))
+        }
+    }
+    pub fn ok(self) -> T? {
+        return match self {
+            Ok(value) => Some(value)
+            Err(_) => None
+        }
+    }
+    pub fn err(self) -> E? {
+        return match self {
+            Ok(_) => None
+            Err(reason) => Some(reason)
+        }
+    }
+    pub fn and_then<U>(self, next: fn(T) -> Result<U, E>) -> Result<U, E> {
         return match self {
             Ok(value) => next(value)
             Err(reason) => Err(reason)
@@ -107,7 +137,7 @@ pub enum Result<T, E> {
             Err(_) => other
         }
     }
-    pub fn or_else(self, make: () -> Result<T, E>) -> Result<T, E> {
+    pub fn or_else(self, make: fn() -> Result<T, E>) -> Result<T, E> {
         return match self {
             Ok(_) => self
             Err(_) => make()

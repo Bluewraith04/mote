@@ -93,7 +93,7 @@ if [ "$mode" = check ]; then
       [ -n "$value" ] || { fail "$path cites $name $key, which the results file lacks"; continue; }
       case "$text" in *"$value"*) ;; *) fail "$path cites $name $key but not as $value" ;; esac
     done < <(echo "$text" | grep -o '<!-- bench: [a-z_]* [a-z_]* -->' | sed 's/<!-- bench: \(.*\) -->/\1/')
-  done < <(grep -rn "<!-- bench:" docs tasks.md || true)
+  done < <(grep -rn "<!-- bench:" docs || true)
   [ "$failures" -eq 0 ]
   exit $?
 fi

@@ -3,10 +3,10 @@ use mote_syntax as ast;
 use mote_syntax::{FieldInit, Ident};
 
 use super::call::Args;
-use super::coerce::plan;
 use super::FnCx;
 use crate::cx::Cx;
 use crate::defs::{DefId, DefKind, ExtendId, Field, GenericParam, ModuleId, Receiver, Resolved, TyHead};
+use crate::ide::RefTarget;
 use crate::tree::{Callee, Expr, ExprKind, FieldValue};
 use crate::types::{BuiltinTy, ConstArg, GenericArg, TyId, TyKind};
 
@@ -44,6 +44,47 @@ impl Cx<'_> {
                 found
             }
             _ => false,
+        }
+    }
+
+    fn expr_path_parts(&self, module: ModuleId, id: Id<ast::Expr>, out: &mut Vec<(Span, Symbol)>) -> bool {
+        let ast = self.ast(module);
+        match &ast[id].kind {
+            ast::ExprKind::Ident(name) => {
+                out.push((ast[id].span, *name));
+                true
+            }
+            ast::ExprKind::Member { object, name, .. } => {
+                let found = self.expr_path_parts(module, *object, out);
+                out.push((name.span, name.name));
+                found
+            }
+            _ => false,
+        }
+    }
+
+    /// Records every segment of a static dotted path (`mod.sub.Item`) when IDE mode is active.
+    pub(crate) fn record_static_path(&mut self, f: &FnCx, id: Id<ast::Expr>) {
+        if self.program.ide.is_none() {
+            return;
+        }
+        let mut parts = Vec::new();
+        if !self.expr_path_parts(f.module, id, &mut parts) || parts.is_empty() || f.find(parts[0].1).is_some() {
+            return;
+        }
+        let Some(mut resolved) = self.lookup(f.module, parts[0].1) else {
+            return;
+        };
+        let target = |r: Resolved| match r {
+            Resolved::Def(def) => RefTarget::Def(def),
+            Resolved::Module(module) => RefTarget::Module(module),
+        };
+        self.record_ref(parts[0].0, target(resolved));
+        for &(span, sym) in &parts[1..] {
+            let Resolved::Module(next) = resolved else { return };
+            let Some(&next_resolved) = self.program.modules[next].exports.get(&sym) else { return };
+            resolved = next_resolved;
+            self.record_ref(span, target(resolved));
         }
     }
 
@@ -488,7 +529,10 @@ impl Cx<'_> {
                     return Some(self.bound_static_call(f, index as u32, param, *name, &own_args, args, expected, span));
                 }
                 match self.type_object(f, *object) {
-                    Some(TypeTarget::Def(def, given)) => Some(self.static_call(f, def, given, *name, &own_args, args, expected, span)),
+                    Some(TypeTarget::Def(def, given)) => {
+                        self.record_static_path(f, *object);
+                        Some(self.static_call(f, def, given, *name, &own_args, args, expected, span))
+                    }
                     Some(TypeTarget::Builtin(ty)) => Some(self.static_call_on_ty(f, ty, *name, &own_args, args, expected, span)),
                     None => Some(self.method_call(f, *object, *name, &own_args, args, expected, span)),
                 }
@@ -500,6 +544,7 @@ impl Cx<'_> {
     /// A call of a function or a type that a name leads to.
     fn defined_call(&mut self, f: &mut FnCx, callee: Id<ast::Expr>, args: &[ast::Arg], expected: Option<TyId>, span: Span) -> Option<Id<Expr>> {
         let Some(Resolved::Def(def)) = self.static_target(f, callee) else { return None };
+        self.record_static_path(f, callee);
         match self.program.defs[def].kind {
             DefKind::Function(_) => Some(self.call_def(f, def, &[], None, args, expected, span)),
             DefKind::Record(_) => Some(self.construct(f, def, Vec::new(), args, expected, span)),
@@ -532,6 +577,7 @@ impl Cx<'_> {
                 self.error(span, "`new` is private");
                 return self.error_expr(f, span);
             }
+            self.record_ref(span, RefTarget::Def(method));
             return self.call_def(f, method, &type_args, None, args, expected, span);
         }
         if !args.is_empty() {
@@ -569,7 +615,7 @@ impl Cx<'_> {
     ) -> Id<Expr> {
         let overloads = self.methods_for_type(ty, name.name);
         if overloads.len() > 1 && self.text(name.name) == "from" {
-            return self.pick_from(f, &self.show_ty(ty), overloads, args, expected, span);
+            return self.pick_from(f, &self.show_ty(ty), overloads, name.span, args, expected, span);
         }
         let Some((method, owner_args)) = self.find_method_on_ty(f, ty, name) else {
             return self.error_expr(f, span);
@@ -578,6 +624,7 @@ impl Cx<'_> {
             self.error(name.span, format!("`{}` is called on a value", self.text(name.name)));
             return self.error_expr(f, span);
         }
+        self.record_ref(name.span, RefTarget::Def(method));
         self.call_with(f, method, &owner_args, own_args, None, Args::Written(args), expected, span)
     }
 
@@ -585,6 +632,7 @@ impl Cx<'_> {
     #[allow(clippy::too_many_arguments)]
     fn static_call(&mut self, f: &mut FnCx, def: DefId, given: Vec<GenericArg>, name: Ident, own_args: &[GenericArg], args: &[ast::Arg], expected: Option<TyId>, span: Span) -> Id<Expr> {
         if let Some(index) = self.variant_index(def, name.name) {
+            self.record_ref(name.span, RefTarget::Variant { owner: def, index: index as u32 });
             let Some(ty) = self.open_instance(f, def, given, expected, span) else { return self.error_expr(f, span) };
             return self.variant_value(f, ty, index, args, span);
         }
@@ -604,7 +652,7 @@ impl Cx<'_> {
         if overloads.len() > 1 && self.text(name.name) == "from" {
             let pairs = overloads.into_iter().map(|m| (m, type_args.clone())).collect();
             let type_name = self.text(self.program.defs[def].name);
-            return self.pick_from(f, &type_name, pairs, args, expected, span);
+            return self.pick_from(f, &type_name, pairs, name.span, args, expected, span);
         }
         let Some((method, owner_args)) = self.find_method_on_ty(f, target_ty, name) else {
             return self.error_expr(f, span);
@@ -613,6 +661,7 @@ impl Cx<'_> {
             self.error(name.span, format!("`{}` is called on a value", self.text(name.name)));
             return self.error_expr(f, span);
         }
+        self.record_ref(name.span, RefTarget::Def(method));
         self.call_with(f, method, &owner_args, own_args, None, Args::Written(args), expected, span)
     }
 
@@ -631,7 +680,7 @@ impl Cx<'_> {
 
     /// `T.from(x)` where `T` has several `from`: the argument's type picks one.
     #[allow(clippy::too_many_arguments)]
-    fn pick_from(&mut self, f: &mut FnCx, type_name: &str, overloads: Vec<(DefId, Vec<GenericArg>)>, args: &[ast::Arg], expected: Option<TyId>, span: Span) -> Id<Expr> {
+    fn pick_from(&mut self, f: &mut FnCx, type_name: &str, overloads: Vec<(DefId, Vec<GenericArg>)>, name_span: Span, args: &[ast::Arg], expected: Option<TyId>, span: Span) -> Id<Expr> {
         let [arg] = args else {
             self.error(span, "`from` takes one argument");
             return self.error_expr(f, span);
@@ -658,9 +707,9 @@ impl Cx<'_> {
         }
         let exact = options.iter().find(|(_, _, param)| *param == found).map(|(method, type_args, _)| (*method, type_args.clone()));
         let fits: Vec<_> = options
-            .iter()
-            .filter(|(_, _, param)| plan(self.program, found, *param).is_some())
-            .map(|(method, type_args, _)| (*method, type_args.clone()))
+            .into_iter()
+            .filter(|(_, _, param)| self.plan_expr(f, found, *param).is_some())
+            .map(|(method, type_args, _)| (method, type_args))
             .collect();
         let picked = exact.or_else(|| if fits.len() == 1 { fits.into_iter().next() } else { None });
         let Some((method, type_args)) = picked else {
@@ -668,6 +717,7 @@ impl Cx<'_> {
             self.error(span, message);
             return self.error_expr(f, span);
         };
+        self.record_ref(name_span, RefTarget::Def(method));
         self.call_with(f, method, &type_args, &[], None, Args::Checked(&[node]), expected, span)
     }
 
@@ -687,6 +737,9 @@ impl Cx<'_> {
         if let TyKind::Param { index, .. } = *self.program.types.kind(ty) {
             return self.bound_call(f, object, index, name, own_args, args, expected, span);
         }
+        if let TyKind::TraitObj { trait_def, args: trait_args, .. } = self.program.types.kind(ty).clone() {
+            return self.trait_obj_call(f, object, trait_def, &trait_args, name, own_args, args, expected, span);
+        }
         let candidates = self.methods_for_type(ty, name.name);
         if ty == TyId::ANY && self.text(name.name) == "to" && candidates.is_empty() {
             return self.any_to_call(f, object, own_args, args, expected, span);
@@ -704,6 +757,7 @@ impl Cx<'_> {
             self.error(name.span, format!("`{}` is called on the type", self.text(name.name)));
             return self.error_expr(f, span);
         }
+        self.record_ref(name.span, RefTarget::Def(method));
         self.call_with(f, method, &type_args, own_args, Some(object), Args::Written(args), expected, span)
     }
 
@@ -741,6 +795,51 @@ impl Cx<'_> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn trait_obj_call(
+        &mut self,
+        f: &mut FnCx,
+        object: Id<Expr>,
+        trait_def: DefId,
+        trait_args: &[GenericArg],
+        name: Ident,
+        own_args: &[GenericArg],
+        args: &[ast::Arg],
+        expected: Option<TyId>,
+        span: Span,
+    ) -> Id<Expr> {
+        let ty = f.body.exprs[object].ty;
+        let found = match &self.program.defs[trait_def].kind {
+            DefKind::Trait(item) => item
+                .methods
+                .iter()
+                .enumerate()
+                .find(|(_, method)| self.program.defs[**method].name == name.name)
+                .map(|(idx, method)| (idx as u32, *method)),
+            _ => None,
+        };
+        let Some((method_index, method)) = found else {
+            let message = format!("{} has no method `{}`", self.show_ty(ty), self.text(name.name));
+            self.error(name.span, message);
+            return self.error_expr(f, span);
+        };
+        self.record_ref(name.span, RefTarget::Def(method));
+        let owner_args: Vec<GenericArg> = std::iter::once(GenericArg::Type(ty)).chain(trait_args.iter().cloned()).collect();
+        let call = self.call_with(f, method, &owner_args, own_args, Some(object), Args::Written(args), expected, span);
+        if let ExprKind::Call { callee, .. } = &mut f.body.exprs[call].kind
+            && let Callee::TraitMethod { method, args: m_args, .. } = callee.clone()
+        {
+            *callee = Callee::TraitObjMethod {
+                trait_def,
+                trait_args: trait_args.to_vec(),
+                method,
+                method_index,
+                own_args: m_args,
+            };
+        }
+        call
+    }
+
     /// A method of a type parameter: one of its bounds' traits supplies it.
     #[allow(clippy::too_many_arguments)]
     fn bound_call(&mut self, f: &mut FnCx, object: Id<Expr>, index: u32, name: Ident, own_args: &[GenericArg], args: &[ast::Arg], expected: Option<TyId>, span: Span) -> Id<Expr> {
@@ -750,6 +849,7 @@ impl Cx<'_> {
             self.error(name.span, format!("`{}` is called on the type", self.text(name.name)));
             return self.error_expr(f, span);
         }
+        self.record_ref(name.span, RefTarget::Def(method));
         self.call_with(f, method, &owner_args, own_args, Some(object), Args::Written(args), expected, span)
     }
 
@@ -775,16 +875,22 @@ impl Cx<'_> {
             self.error(name.span, format!("`{}` is called on a value", self.text(name.name)));
             return self.error_expr(f, span);
         }
+        self.record_ref(name.span, RefTarget::Def(method));
         self.call_with(f, method, &owner_args, own_args, None, Args::Written(args), expected, span)
     }
 
     /// `object.name` as a value: a module's name, or a field.
     pub(crate) fn member(&mut self, f: &mut FnCx, object: Id<ast::Expr>, name: Ident, expected: Option<TyId>, span: Span) -> Id<Expr> {
         if let Some(Resolved::Module(module)) = self.static_target(f, object) {
+            self.record_static_path(f, object);
             let found = self.program.modules[module].exports.get(&name.name).copied();
             return match found {
-                Some(Resolved::Def(def)) => self.def_value(f, def, expected, span),
-                Some(Resolved::Module(_)) => {
+                Some(Resolved::Def(def)) => {
+                    self.record_ref(name.span, RefTarget::Def(def));
+                    self.def_value(f, def, expected, span)
+                }
+                Some(Resolved::Module(sub)) => {
+                    self.record_ref(name.span, RefTarget::Module(sub));
                     self.error(span, format!("`{}` is a module, not a value", self.text(name.name)));
                     self.error_expr(f, span)
                 }
@@ -796,7 +902,9 @@ impl Cx<'_> {
         }
         match self.type_object(f, object) {
             Some(TypeTarget::Def(def, given)) => {
+                self.record_static_path(f, object);
                 if let Some(index) = self.variant_index(def, name.name) {
+                    self.record_ref(name.span, RefTarget::Variant { owner: def, index: index as u32 });
                     let Some(ty) = self.open_instance(f, def, given, expected, span) else { return self.error_expr(f, span) };
                     return self.unit_variant(f, ty, index, span);
                 }
@@ -852,6 +960,7 @@ impl Cx<'_> {
             self.error(name.span, format!("`{text}` is private"));
             return self.error_expr(f, span);
         }
+        self.record_ref(name.span, RefTarget::Field { owner: def, index: index as u32 });
         let field_ty = self.program.types.subst_generic(declared, &type_args);
         f.body.expr(ExprKind::Field { object, index: index as u32 }, field_ty, span)
     }
@@ -874,20 +983,21 @@ impl Cx<'_> {
                 return self.error_expr(f, span);
             }
         };
+        let _ = self.resolve_path(f.module, path);
         let given = written.iter().map(|g| self.written_generic(f, g)).collect();
         let Some(open) = self.open_instance(f, def, given, expected, path.span) else { return self.error_expr(f, span) };
         let type_args = self.type_args(open);
         let module = self.program.defs[def].module;
         let fields = self.program.defs[def].record().expect("a record").fields.clone();
         let outside = module != f.module;
-        let Some((fields, base)) = self.init_fields(f, &fields, module, &type_args, open, inits, true, outside, span) else { return self.error_expr(f, span) };
+        let Some((fields, base)) = self.init_fields(f, Some(def), &fields, module, &type_args, open, inits, true, outside, span) else { return self.error_expr(f, span) };
         let Some(ty) = self.close_instance(f, open, span) else { return self.error_expr(f, span) };
         f.body.expr(ExprKind::Record { fields, base }, ty, span)
     }
 
     /// The values of a literal's fields, with defaults filled in; `None` after reporting a problem.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn init_fields(&mut self, f: &mut FnCx, fields: &[Field], module: ModuleId, type_args: &[GenericArg], ty: TyId, inits: &[FieldInit], allow_base: bool, outside: bool, span: Span) -> Option<(Vec<FieldValue>, Option<Id<Expr>>)> {
+    pub(crate) fn init_fields(&mut self, f: &mut FnCx, owner_record: Option<DefId>, fields: &[Field], module: ModuleId, type_args: &[GenericArg], ty: TyId, inits: &[FieldInit], allow_base: bool, outside: bool, span: Span) -> Option<(Vec<FieldValue>, Option<Id<Expr>>)> {
         let ast = self.ast(f.module);
         let mut values = Vec::new();
         let mut seen = vec![false; fields.len()];
@@ -928,6 +1038,9 @@ impl Cx<'_> {
                 self.error(name.span, format!("`{text}` is private"));
                 ok = false;
                 continue;
+            }
+            if let Some(owner) = owner_record {
+                self.record_ref(name.span, RefTarget::Field { owner, index: index as u32 });
             }
             let field_ty = self.program.types.subst_generic(fields[index].ty, type_args);
             let value = match value {

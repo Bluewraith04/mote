@@ -10,19 +10,19 @@ fn double(n: Int) -> Int {
     return n * 2
 }
 
-fn apply(f: (Int) -> Int, n: Int) -> Int {
+fn apply(f: fn(Int) -> Int, n: Int) -> Int {
     return f(n)
 }
 
-fn twice(f: (Int) -> Int, n: Int) -> Int {
+fn twice(f: fn(Int) -> Int, n: Int) -> Int {
     return f(f(n))
 }
 
-fn adder(by: Int) -> (Int) -> Int {
+fn adder(by: Int) -> fn(Int) -> Int {
     return |n| n + by
 }
 
-fn counter() -> () -> Int {
+fn counter() -> fn() -> Int {
     var count = 0
     return || {
         count += 1
@@ -30,22 +30,22 @@ fn counter() -> () -> Int {
     }
 }
 
-fn label(prefix: String) -> (String) -> String {
+fn label(prefix: String) -> fn(String) -> String {
     return |s| prefix + s
 }
 
-fn bump_all(f: (var Int) -> Null, n: Int) -> Int {
+fn bump_all(f: fn(var Int) -> Null, n: Int) -> Int {
     var x = n
     f(x)
     f(x)
     return x
 }
 
-fn make_wide() -> (Int) -> Wide {
+fn make_wide() -> fn(Int) -> Wide {
     return |n| Wide { a: n, b: n + 1, c: n + 2, d: n + 3, e: n + 4 }
 }
 
-fn sum_wide() -> (Wide) -> Int {
+fn sum_wide() -> fn(Wide) -> Int {
     return |w| w.a + w.b + w.c + w.d + w.e
 }
 
@@ -79,7 +79,7 @@ fn main() {
     shared = 40
     inc()
     println(shared)
-    let fns: (Int) -> Int = double
+    let fns: fn(Int) -> Int = double
     println(fns(8))
     let outer = |x: Int| {
         let inner = |y: Int| x + y

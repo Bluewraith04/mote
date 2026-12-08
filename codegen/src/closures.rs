@@ -12,8 +12,19 @@ use crate::values::{internal, Addr};
 use crate::CompileError;
 
 impl Lowering<'_, '_, '_> {
-    /// A function value over the captured values: a static object when it captures nothing.
+    /// A function value over the captured values: a static object when it captures nothing, or a C-ABI trampoline for `extern "C" fn`.
     pub(crate) fn closure(&mut self, inst: &Inst, func: FuncId, captures: &[Operand]) -> Result<(), CompileError> {
+        if let Some(dest) = inst.dest
+            && let TyKind::Function(sig) = self.env.program.types.kind(self.function.regs[dest].ty)
+            && sig.extern_c
+        {
+            let dest_ty = self.function.regs[dest].ty;
+            let clif = *self.env.callbacks.get(&(func, dest_ty)).ok_or_else(|| internal("an extern \"C\" fn callback with no trampoline"))?;
+            let func_ref = self.func_ref(clif);
+            let addr = self.b.ins().func_addr(types::I64, func_ref);
+            self.set(Some(dest), Some(addr));
+            return Ok(());
+        }
         let object = self.closure_object(func, captures)?;
         self.set(inst.dest, Some(object));
         Ok(())
@@ -22,7 +33,7 @@ impl Lowering<'_, '_, '_> {
     /// The closure object over the captured values.
     pub(crate) fn closure_object(&mut self, func: FuncId, captures: &[Operand]) -> Result<Value, CompileError> {
         if captures.is_empty() {
-            let data = *self.env.statics.get(&func).ok_or_else(|| internal("a closure with no static object"))?;
+            let data = *self.env.statics.get(&func).ok_or_else(|| internal(&format!("a closure with no static object: {:?} #{}", self.env.module.functions[func].kind, func.index())))?;
             let global = self.env.clif.declare_data_in_func(data, self.b.func);
             return Ok(self.b.ins().symbol_value(types::I64, global));
         }
@@ -80,6 +91,9 @@ impl Lowering<'_, '_, '_> {
     /// A call through a function value: the context, the result slot, the closure, the arguments, then the block for the `var` parameters.
     pub(crate) fn call_value(&mut self, inst: &Inst, closure: &Operand, args: &[Operand], outs: &[RegId]) -> Result<(), CompileError> {
         let TyKind::Function(function) = self.env.program.types.kind(self.ty_of(closure)).clone() else { return Err(CompileError::internal("a call of a value that is not a function")) };
+        if function.extern_c {
+            return self.call_c_callback(inst, closure, &function, args, outs);
+        }
         let types = self.env.types;
         let ret = types.id(function.ret);
         let ids: Vec<TypeId> = function.params.iter().map(|param| types.id(param.ty)).collect();

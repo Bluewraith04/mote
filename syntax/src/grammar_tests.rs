@@ -228,7 +228,7 @@ fn grammar_a_rule_without_both_cases_is_reported() {
 #[test]
 fn grammar_every_case_gives_the_result_it_records() {
     let rules = rules();
-    let bless = std::env::var_os("MOTE_BLESS").is_some();
+    let bless = std::env::var_os("MOTE_UPDATE_SNAPSHOTS").is_some();
     let mut problems = Vec::new();
     let mut results = Vec::new();
     for case in cases() {
@@ -260,5 +260,5 @@ fn grammar_every_case_gives_the_result_it_records() {
         std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/grammar.cases"), out).expect("a written file");
         return;
     }
-    assert!(problems.is_empty(), "{} problems (MOTE_BLESS=1 records results):\n{}", problems.len(), problems.join("\n"));
+    assert!(problems.is_empty(), "{} problems (MOTE_UPDATE_SNAPSHOTS=1 records results):\n{}", problems.len(), problems.join("\n"));
 }

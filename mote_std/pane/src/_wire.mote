@@ -38,6 +38,11 @@ pub fn decode(bytes: [UInt8]) -> Event? {
     if kind == 4 { return Event.Wheel(a, b, c, d) }
     if kind == 5 { return Event.Resized(a, b) }
     if kind == 6 { return Event.Close }
+    if kind == 7 { return Event.Wake }
+    if kind == 8 { return Event.KeyDown(a, b != 0) }
+    if kind == 9 { return Event.KeyUp(a) }
+    if kind == 10 { return Event.MouseMove(a, b, c, d) }
+    if kind == 11 { return Event.Release(a, b, c) }
     return null
 }
 
@@ -45,9 +50,14 @@ pub fn words_of(event: Event) -> [Int; 6] {
     return match event {
         Click(_, x, y, button) => [1, x, y, button, 0, 0]
         Key(code) => [2, code, 0, 0, 0, 0]
+        KeyDown(code, rep) => [8, code, if rep { 1 } else { 0 }, 0, 0, 0]
+        KeyUp(code) => [9, code, 0, 0, 0, 0]
         Text(code) => [3, code, 0, 0, 0, 0]
         Wheel(x, y, dx, dy) => [4, x, y, dx, dy, 0]
+        MouseMove(x, y, dx, dy) => [10, x, y, dx, dy, 0]
+        Release(x, y, button) => [11, x, y, button, 0, 0]
         Resized(w, h) => [5, w, h, 0, 0, 0]
         Close => [6, 0, 0, 0, 0, 0]
+        Wake => [7, 0, 0, 0, 0, 0]
     }
 }

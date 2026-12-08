@@ -1,0 +1,18 @@
+// Native analyzer FFI declarations for `mote_analyzer`.
+
+extern "mote_analyzer" {
+    pub fn mote_analyzer_new() -> Int
+    pub fn mote_analyzer_free(handle: Int) -> Int
+    pub fn mote_analyzer_set_root(handle: Int, path: [UInt8]) -> Int
+    pub fn mote_analyzer_update_file(handle: Int, path: [UInt8], text: [UInt8]) -> Int
+    pub fn mote_analyzer_close_file(handle: Int, path: [UInt8]) -> Int
+    pub fn mote_analyzer_diagnostics(handle: Int, path: [UInt8]) -> Int
+    pub fn mote_analyzer_hover(handle: Int, path: [UInt8], line: Int, col: Int) -> Int
+    pub fn mote_analyzer_definition(handle: Int, path: [UInt8], line: Int, col: Int) -> Int
+    pub fn mote_analyzer_document_symbols(handle: Int, path: [UInt8]) -> Int
+    pub fn mote_analyzer_completions(handle: Int, path: [UInt8], line: Int, col: Int) -> Int
+    pub fn mote_analyzer_references(handle: Int, path: [UInt8], line: Int, col: Int, include_decl: Int) -> Int
+    pub fn mote_analyzer_signature_help(handle: Int, path: [UInt8], line: Int, col: Int) -> Int
+    pub fn mote_analyzer_buf_read(buf: Int, out: [UInt8]) -> Int
+    pub fn mote_analyzer_buf_free(buf: Int) -> Int
+}

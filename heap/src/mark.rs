@@ -1,6 +1,8 @@
 //! Marking: a precise scan from the roots through the slots of the type table, setting the object and line marks.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(any(test, feature = "testing"))]
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -13,6 +15,7 @@ use crate::object::{read_uint, read_word, Object};
 const SPILL_AT: usize = 128;
 
 /// Addresses below this are never read for a header when the check looks for a static object.
+#[cfg(any(test, feature = "testing"))]
 const STATIC_FLOOR: usize = 4096;
 
 /// What the program holds that the collector starts from.
@@ -38,6 +41,7 @@ impl LargeMarks {
     }
 
     /// The objects with every one already marked, as after a collection.
+    #[cfg(any(test, feature = "testing"))]
     pub fn all_marked(addresses: impl Iterator<Item = usize>) -> Self {
         let this = Self::new(addresses);
         for mark in &this.marks {
@@ -51,6 +55,7 @@ impl LargeMarks {
         !self.marks[self.index[&address]].swap(true, Ordering::Relaxed)
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub fn contains(&self, address: usize) -> bool {
         self.index.contains_key(&address)
     }
@@ -61,6 +66,7 @@ impl LargeMarks {
 }
 
 /// The check that replaces marking after a collection: every reference found must be a marked live object.
+#[cfg(any(test, feature = "testing"))]
 pub(crate) struct Checker {
     /// Whether each block holds objects.
     pub in_use: Vec<bool>,
@@ -68,6 +74,7 @@ pub(crate) struct Checker {
     pub problems: Mutex<Vec<String>>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl Checker {
     pub fn new(in_use: Vec<bool>) -> Self {
         Self { in_use, seen: Mutex::new(HashSet::new()), problems: Mutex::new(Vec::new()) }
@@ -87,6 +94,7 @@ pub(crate) struct Cycle<'a> {
     pending: AtomicUsize,
     pub objects: AtomicUsize,
     pub bytes: AtomicUsize,
+    #[cfg(any(test, feature = "testing"))]
     check: Option<&'a Checker>,
 }
 
@@ -100,10 +108,12 @@ impl<'a> Cycle<'a> {
             pending: AtomicUsize::new(0),
             objects: AtomicUsize::new(0),
             bytes: AtomicUsize::new(0),
+            #[cfg(any(test, feature = "testing"))]
             check: None,
         }
     }
 
+    #[cfg(any(test, feature = "testing"))]
     pub fn checking(mut self, checker: &'a Checker) -> Self {
         self.check = Some(checker);
         self
@@ -157,6 +167,7 @@ impl<'c> Marker<'c> {
         if address == 0 {
             return;
         }
+        #[cfg(any(test, feature = "testing"))]
         if let Some(checker) = self.cycle.check {
             self.check_ref(checker, address);
             return;
@@ -189,6 +200,7 @@ impl<'c> Marker<'c> {
         }
     }
 
+    #[cfg(any(test, feature = "testing"))]
     fn check_ref(&mut self, checker: &Checker, address: usize) {
         let cycle = self.cycle;
         let problem = |what: &str| checker.problem(format!("reference {address:#x} {what}"));
@@ -299,6 +311,18 @@ impl<'c> Marker<'c> {
                 let ty = TypeId::from_raw(read_word(at) as u32);
                 if ty != TypeId::NONE && table.pair_payload(ty) != PairPayload::Inline {
                     self.mark_ref(read_word(at + mote_abi::PAIR_PAYLOAD_OFFSET as usize) as usize);
+                }
+            }
+            Slot::TraitObj(offset) => {
+                let at = base + offset as usize;
+                let vtable = read_word(at) as usize;
+                if vtable != 0 {
+                    let header = read_word(vtable);
+                    let ty = TypeId::from_raw(header as u32);
+                    let boxed = (header >> 32) != 0;
+                    if ty != TypeId::NONE && (boxed || table.pair_payload(ty) != PairPayload::Inline) {
+                        self.mark_ref(read_word(at + mote_abi::TRAIT_OBJ_DATA_OFFSET as usize) as usize);
+                    }
                 }
             }
             Slot::Repeat { offset, count, stride, ty } => {

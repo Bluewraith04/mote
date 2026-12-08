@@ -1,0 +1,194 @@
+// Public facade for the `prism` library.
+
+pub import {
+    Mat4f,
+    Unorm16x2,
+    Unorm16x4,
+    Unorm8x4,
+    Vec2f,
+    Vec2i,
+    Vec2u,
+    Vec3f,
+    Vec3i,
+    Vec3u,
+    Vec4f,
+    Vec4i,
+    Vec4u,
+    assert_prism_flat,
+} from .types
+
+pub import {
+    BIND_SAMPLER,
+    BIND_SAMPLER_COMPARE,
+    BIND_STORAGE_READ,
+    BIND_STORAGE_RW,
+    BIND_STORAGE_TEX_RW,
+    BIND_TEXTURE_2D,
+    BIND_TEXTURE_2D_ARRAY,
+    BIND_TEXTURE_2D_UINT,
+    BIND_TEXTURE_3D,
+    BIND_TEXTURE_CUBE,
+    BIND_TEXTURE_DEPTH,
+    BIND_UNIFORM,
+    BindEntryDesc,
+    BindLayoutBuilder,
+    bind_layout,
+    validate_uniform_layout,
+    wgsl_struct,
+    wgsl_type_name,
+} from .schema
+
+pub import { Expr } from .expr
+
+pub import {
+    ShaderBuilder,
+    ShaderSpec,
+    StorageView,
+    UniformView,
+    Var,
+    WorkgroupArray,
+    compute,
+    fragment,
+    vertex,
+} from .builder
+
+pub import {
+    BIND_RES_BUFFER,
+    BIND_RES_SAMPLER,
+    BIND_RES_TEXTURE,
+    BindGroup,
+    BindGroupLayout,
+    BufferBinding,
+    ResourceBinding,
+} from .bind
+
+pub import {
+    GpuBuffer,
+    USAGE_COPY_DST,
+    USAGE_COPY_SRC,
+    USAGE_INDEX,
+    USAGE_INDIRECT,
+    USAGE_MAP_READ,
+    USAGE_MAP_WRITE,
+    USAGE_STORAGE,
+    USAGE_UNIFORM,
+    USAGE_VERTEX,
+} from .buffer
+
+pub import {
+    ComputePipeline,
+    ShaderModule,
+} from .pipeline
+
+pub import {
+    ADDRESS_CLAMP,
+    ADDRESS_MIRROR,
+    ADDRESS_REPEAT,
+    BLEND_ADDITIVE,
+    BLEND_ALPHA,
+    BLEND_NONE,
+    COMPARE_ALWAYS,
+    COMPARE_EQUAL,
+    COMPARE_GREATER,
+    COMPARE_GREATER_EQUAL,
+    COMPARE_LESS,
+    COMPARE_LESS_EQUAL,
+    COMPARE_NEVER,
+    COMPARE_NONE,
+    COMPARE_NOT_EQUAL,
+    Color,
+    CULL_BACK,
+    CULL_FRONT,
+    CULL_NONE,
+    FILTER_LINEAR,
+    FILTER_NEAREST,
+    FORMAT_BGRA8,
+    FORMAT_BGRA8_SRGB,
+    FORMAT_DEPTH24_STENCIL8,
+    FORMAT_DEPTH32F,
+    FORMAT_R32F,
+    FORMAT_R32UINT,
+    FORMAT_R8,
+    FORMAT_RG32UINT,
+    FORMAT_RG8,
+    FORMAT_RGBA16F,
+    FORMAT_RGBA32F,
+    FORMAT_RGBA32UINT,
+    FORMAT_RGBA8,
+    FORMAT_RGBA8_SRGB,
+    INDEX_U16,
+    INDEX_U32,
+    PassDesc,
+    RenderPipeline,
+    RenderPipelineDesc,
+    STEP_INSTANCE,
+    STEP_VERTEX,
+    Sampler,
+    TEX_BINDING,
+    TEX_COPY_DST,
+    TEX_COPY_SRC,
+    TEX_DIM_2D,
+    TEX_DIM_2D_ARRAY,
+    TEX_DIM_3D,
+    TEX_DIM_CUBE,
+    TEX_RENDER,
+    TEX_STORAGE,
+    TOPOLOGY_LINES,
+    TOPOLOGY_POINTS,
+    TOPOLOGY_TRIANGLE_STRIP,
+    TOPOLOGY_TRIANGLES,
+    Texture,
+    VERT_F32,
+    VERT_F32X2,
+    VERT_F32X3,
+    VERT_F32X4,
+    VERT_S16X2,
+    VERT_S16X4,
+    VERT_S32,
+    VERT_S32X2,
+    VERT_S32X3,
+    VERT_S32X4,
+    VERT_S8X4,
+    VERT_U16X2,
+    VERT_U16X4,
+    VERT_U32,
+    VERT_U32X2,
+    VERT_U32X3,
+    VERT_U32X4,
+    VERT_U8X4,
+    VERT_UNORM16X2,
+    VERT_UNORM16X4,
+    VERT_UNORM8X4,
+} from .render
+
+pub import {
+    CommandEncoder,
+    ComputePass,
+    RenderPass,
+} from .encoder
+
+pub import {
+    Device,
+    device,
+} from .device
+
+pub import {
+    BindBuilder,
+    ComputeJob,
+    ComputeKernel,
+} from .kernel
+
+pub import {
+    RenderBindBuilder,
+    RenderJob,
+    RenderKernel,
+} from .render_kernel
+
+pub import { RenderSpec } from .render_spec
+
+pub import {
+    PRESENT_FIFO,
+    PRESENT_IMMEDIATE,
+    PRESENT_MAILBOX,
+    Surface,
+} from .surface

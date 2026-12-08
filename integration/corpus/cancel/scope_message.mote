@@ -1,6 +1,6 @@
 import { fail } from std.test
 
-fn divide() -> Result<Int, Error> {
+fn divide() -> Result<Int, StdError> {
     let n = 0
     scope {
         spawn { return 1 / n }
@@ -8,7 +8,7 @@ fn divide() -> Result<Int, Error> {
     return Ok(1)
 }
 
-fn index() -> Result<Int, Error> {
+fn index() -> Result<Int, StdError> {
     let i = 3
     scope {
         spawn {
@@ -19,14 +19,14 @@ fn index() -> Result<Int, Error> {
     return Ok(1)
 }
 
-fn raised() -> Result<Int, Error> {
+fn raised() -> Result<Int, StdError> {
     scope {
         spawn { fail("custom message") }
     }
     return Ok(1)
 }
 
-fn nothing() -> Result<Int, Error> {
+fn nothing() -> Result<Int, StdError> {
     scope {
         spawn {
             let none: Int? = null
@@ -36,7 +36,7 @@ fn nothing() -> Result<Int, Error> {
     return Ok(1)
 }
 
-fn show(result: Result<Int, Error>) {
+fn show(result: Result<Int, StdError>) {
     match result {
         Ok(value) => println(value)
         Err(error) => println(error.message)

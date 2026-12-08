@@ -1,0 +1,172 @@
+// Windowed swapchain surface and per-frame presentation helpers.
+
+import std.traits.Closeable
+import { last_error } from ._errors
+import {
+    prism_encoder_create,
+    prism_encoder_free,
+    prism_surface_acquire,
+    prism_surface_create,
+    prism_surface_format,
+    prism_surface_free,
+    prism_surface_present,
+    prism_surface_resize,
+    prism_surface_set_present_mode,
+} from ._lib
+import { Device } from .device
+import { CommandEncoder, RenderPass } from .encoder
+import { Color, PassDesc, Texture } from .render
+
+pub const PRESENT_FIFO: Int = 0
+pub const PRESENT_MAILBOX: Int = 1
+pub const PRESENT_IMMEDIATE: Int = 2
+
+/// Native `wgpu::Surface` swapchain bound to an OS window handle.
+pub class Surface: (Closeable) {
+    handle: Int
+    dev_handle: Int
+    var w: Int
+    var h: Int
+    closed: AtomicBool
+
+    pub fn from_raw(handle: Int, dev_handle: Int, w: Int, h: Int) -> Surface {
+        return Surface {
+            handle: handle,
+            dev_handle: dev_handle,
+            w: w,
+            h: h,
+            closed: AtomicBool.new(false),
+        }
+    }
+
+    pub fn raw(self) -> Int { return self.handle }
+    pub fn format(self) -> Int { return prism_surface_format(self.handle) }
+    pub fn width(self) -> Int { return self.w }
+    pub fn height(self) -> Int { return self.h }
+
+    pub fn resize(var self, width: Int, height: Int) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("Surface is closed")) }
+        self.w = width
+        self.h = height
+        let rc = prism_surface_resize(self.dev_handle, self.handle, width, height)
+        if rc < 0 { return Err(last_error("prism_surface_resize failed")) }
+        return Ok(null)
+    }
+
+    /// Sets the surface present mode (`PRESENT_FIFO`, `PRESENT_MAILBOX`, or `PRESENT_IMMEDIATE`), returning the mode in effect.
+    pub fn set_present_mode(var self, mode: Int) -> Result<Int, StdError> {
+        if self.closed.load() { return Err(StdError.other("Surface is closed")) }
+        let effective = prism_surface_set_present_mode(self.dev_handle, self.handle, mode)
+        if effective < 0 { return Err(last_error("prism_surface_set_present_mode failed")) }
+        return Ok(effective)
+    }
+
+    /// Acquires the swapchain texture, hands an encoder and the frame texture to `body`, submits once, and presents.
+    pub fn frame_with(self, body: fn(CommandEncoder, Texture) -> Result<Null, StdError>) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("Surface is closed")) }
+        let tex_h = prism_surface_acquire(self.dev_handle, self.handle)
+        if tex_h == 0 { return Err(last_error("prism_surface_acquire failed")) }
+        let frame_tex = Texture.from_raw(tex_h, self.dev_handle, self.w, self.h)
+        let enc_h = prism_encoder_create(self.dev_handle)
+        if enc_h == 0 {
+            let _ = prism_surface_present(self.handle, tex_h)
+            return Err(last_error("prism_encoder_create failed"))
+        }
+        let enc = CommandEncoder.from_raw(enc_h, self.dev_handle)
+        let res = body(enc, frame_tex)
+        let sub = match res {
+            Ok(_) => enc.submit()
+            Err(e) => Err(e)
+        }
+        let _ = enc.close()
+        let pres = prism_surface_present(self.handle, tex_h)
+        match sub {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        if pres < 0 { return Err(last_error("prism_surface_present failed")) }
+        return Ok(null)
+    }
+
+    /// Acquires the next swapchain frame, runs `body` in a render pass, submits, and presents.
+    pub fn frame(self, clear: Color?, body: fn(var RenderPass) -> Result<Null, StdError>) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("Surface is closed")) }
+        let tex_h = prism_surface_acquire(self.dev_handle, self.handle)
+        if tex_h == 0 { return Err(last_error("prism_surface_acquire failed")) }
+        let frame_tex = Texture.from_raw(tex_h, self.dev_handle, self.w, self.h)
+        let enc_h = prism_encoder_create(self.dev_handle)
+        if enc_h == 0 {
+            let _ = prism_surface_present(self.handle, tex_h)
+            return Err(last_error("prism_encoder_create failed"))
+        }
+        let enc = CommandEncoder.from_raw(enc_h, self.dev_handle)
+        var pass_desc = PassDesc.to(frame_tex)
+        if let Some(c) = clear {
+            pass_desc = pass_desc.clear(c)
+        }
+        let res = enc.render_pass_with(pass_desc, body)
+        let sub = match res {
+            Ok(_) => enc.submit()
+            Err(e) => Err(e)
+        }
+        let _ = enc.close()
+        let pres = prism_surface_present(self.handle, tex_h)
+        match sub {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        if pres < 0 { return Err(last_error("prism_surface_present failed")) }
+        return Ok(null)
+    }
+
+    /// Acquires the next swapchain frame with a depth attachment, submits, and presents.
+    pub fn frame_depth(self, clear: Color?, depth: Texture, depth_clear: Float, body: fn(var RenderPass) -> Result<Null, StdError>) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("Surface is closed")) }
+        let tex_h = prism_surface_acquire(self.dev_handle, self.handle)
+        if tex_h == 0 { return Err(last_error("prism_surface_acquire failed")) }
+        let frame_tex = Texture.from_raw(tex_h, self.dev_handle, self.w, self.h)
+        let enc_h = prism_encoder_create(self.dev_handle)
+        if enc_h == 0 {
+            let _ = prism_surface_present(self.handle, tex_h)
+            return Err(last_error("prism_encoder_create failed"))
+        }
+        let enc = CommandEncoder.from_raw(enc_h, self.dev_handle)
+        var pass_desc = PassDesc.to(frame_tex).depth(depth, depth_clear)
+        if let Some(c) = clear {
+            pass_desc = pass_desc.clear(c)
+        }
+        let res = enc.render_pass_with(pass_desc, body)
+        let sub = match res {
+            Ok(_) => enc.submit()
+            Err(e) => Err(e)
+        }
+        let _ = enc.close()
+        let pres = prism_surface_present(self.handle, tex_h)
+        match sub {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        if pres < 0 { return Err(last_error("prism_surface_present failed")) }
+        return Ok(null)
+    }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            if self.handle != 0 {
+                let _ = prism_surface_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}
+
+extend Device {
+    /// Creates a swapchain `Surface` from a native OS window handle (e.g. from `pane.Window.native_handle()`).
+    pub fn surface(self, kind: Int, display: Int, window: Int, width: Int, height: Int) -> Result<Surface, StdError> {
+        if self.is_closed() { return Err(StdError.other("Device is closed")) }
+        let h = prism_surface_create(self.raw(), kind, display, window, width, height)
+        if h == 0 { return Err(last_error("prism_surface_create failed")) }
+        self.track_external(10, h)
+        return Ok(Surface.from_raw(h, self.raw(), width, height))
+    }
+}

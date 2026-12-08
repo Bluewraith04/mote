@@ -1,0 +1,37 @@
+// Entrypoint for the standalone `mote-lsp` JSON-RPC stdio language server.
+
+import File from fs
+import { RpcReader, write_message } from .rpc
+import Server from .server
+
+fn open_io() -> Result<(File, File), StdError> {
+    return Ok((File.stdin()?, File.stdout()?))
+}
+
+fn run_stdio() -> Result<Int, StdError> {
+    let io = open_io()?
+    var reader = RpcReader.from_file(io.0)
+    var server = Server.create()
+    while !server.exited {
+        let msg = reader.next_message()?
+        if msg == null { break }
+        let replies = server.handle_message(msg)
+        for reply in replies {
+            if write_message(io.1, reply).is_err() {
+                server.close()
+                return Ok(1)
+            }
+        }
+    }
+    let ok = server.shutdown_requested || !server.exited
+    server.close()
+    if ok { return Ok(0) }
+    return Ok(1)
+}
+
+fn main() -> Int {
+    match run_stdio() {
+        Ok(code) => { return code }
+        Err(_) => { return 1 }
+    }
+}

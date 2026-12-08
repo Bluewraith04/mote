@@ -1,5 +1,6 @@
 // One record: its level, logger, message and fields.
-import Level from .level
+import std.bytes.{ Bytes }
+import .level.{ Level }
 
 // A value written as is, or in quotes when it is empty or holds a space, `=` or `"`.
 fn shown(value: String) -> String {
@@ -17,14 +18,20 @@ pub class Record {
 
     /// `LEVEL logger: message key=value`, without `logger: ` when the logger has no name.
     pub fn format(self) -> String {
-        var line = self.level.to_string() + " "
+        var buf = Bytes.with_capacity(64)
+        buf.extend(self.level.to_string().byte_span())
+        buf.push(32)
         if self.logger != "" {
-            line = line + self.logger + ": "
+            buf.extend(self.logger.byte_span())
+            buf.extend(": ".byte_span())
         }
-        line = line + self.message
+        buf.extend(self.message.byte_span())
         for (key, value) in self.fields {
-            line = line + " " + key + "=" + shown(value)
+            buf.push(32)
+            buf.extend(key.byte_span())
+            buf.push(61)
+            buf.extend(shown(value).byte_span())
         }
-        return line
+        return buf.to_string() ?? ""
     }
 }

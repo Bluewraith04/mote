@@ -1,0 +1,103 @@
+// Offscreen 3D perspective-projected cube with depth testing and back-face culling.
+
+import { Color, Mat4f, RenderSpec, Vec3f, Vec4f, device } from prism
+import { write_ppm } from .ppm
+
+struct CubeVert {
+    pos: Vec3f
+    color: Vec4f
+}
+
+struct MvpUniform {
+    mvp: Mat4f
+}
+
+const SHADER = "@group(0) @binding(0) var<uniform> mvp: mat4x4<f32>;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VsOut {
+    var out: VsOut;
+    out.pos = mvp * vec4<f32>(pos, 1.0);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}"
+
+fn perspective_cube_mvp() -> Mat4f {
+    // Simple oblique/perspective projection matrix placing the rotated cube cleanly in view.
+    return Mat4f {
+        c0: Vec4f.new( 1.15,  0.22,  0.35,  0.35),
+        c1: Vec4f.new( 0.00,  1.30, -0.30, -0.30),
+        c2: Vec4f.new(-0.85,  0.35,  0.55,  0.55),
+        c3: Vec4f.new( 0.00,  0.00,  1.60,  2.80),
+    }
+}
+
+pub fn run(out_dir: String) -> Result<String, StdError> {
+    let front = Vec4f.new(0.95, 0.30, 0.30, 1.0)
+    let back  = Vec4f.new(0.30, 0.85, 0.45, 1.0)
+    let top   = Vec4f.new(0.30, 0.55, 0.95, 1.0)
+    let bot   = Vec4f.new(0.95, 0.85, 0.30, 1.0)
+    let right = Vec4f.new(0.90, 0.45, 0.85, 1.0)
+    let left  = Vec4f.new(0.30, 0.85, 0.90, 1.0)
+    let p000 = Vec3f.new(-0.5, -0.5, -0.5)
+    let p100 = Vec3f.new( 0.5, -0.5, -0.5)
+    let p110 = Vec3f.new( 0.5,  0.5, -0.5)
+    let p010 = Vec3f.new(-0.5,  0.5, -0.5)
+    let p001 = Vec3f.new(-0.5, -0.5,  0.5)
+    let p101 = Vec3f.new( 0.5, -0.5,  0.5)
+    let p111 = Vec3f.new( 0.5,  0.5,  0.5)
+    let p011 = Vec3f.new(-0.5,  0.5,  0.5)
+    let verts: [CubeVert] = [
+        // Front (+Z)
+        CubeVert { pos: p001, color: front }, CubeVert { pos: p101, color: front }, CubeVert { pos: p111, color: front },
+        CubeVert { pos: p001, color: front }, CubeVert { pos: p111, color: front }, CubeVert { pos: p011, color: front },
+        // Back (-Z)
+        CubeVert { pos: p100, color: back }, CubeVert { pos: p000, color: back }, CubeVert { pos: p010, color: back },
+        CubeVert { pos: p100, color: back }, CubeVert { pos: p010, color: back }, CubeVert { pos: p110, color: back },
+        // Top (+Y)
+        CubeVert { pos: p011, color: top }, CubeVert { pos: p111, color: top }, CubeVert { pos: p110, color: top },
+        CubeVert { pos: p011, color: top }, CubeVert { pos: p110, color: top }, CubeVert { pos: p010, color: top },
+        // Bottom (-Y)
+        CubeVert { pos: p000, color: bot }, CubeVert { pos: p100, color: bot }, CubeVert { pos: p101, color: bot },
+        CubeVert { pos: p000, color: bot }, CubeVert { pos: p101, color: bot }, CubeVert { pos: p001, color: bot },
+        // Right (+X)
+        CubeVert { pos: p101, color: right }, CubeVert { pos: p100, color: right }, CubeVert { pos: p110, color: right },
+        CubeVert { pos: p101, color: right }, CubeVert { pos: p110, color: right }, CubeVert { pos: p111, color: right },
+        // Left (-X)
+        CubeVert { pos: p000, color: left }, CubeVert { pos: p001, color: left }, CubeVert { pos: p011, color: left },
+        CubeVert { pos: p000, color: left }, CubeVert { pos: p011, color: left }, CubeVert { pos: p010, color: left },
+    ]
+    let path = "${out_dir}/cube.ppm"
+    with dev = device()? {
+        let pipe = dev.render(
+            RenderSpec.new(SHADER)
+                .vertex<CubeVert>()
+                .cull_back()
+                .depth()
+        )?
+        let u = dev.uniform(MvpUniform { mvp: perspective_cube_mvp() })?
+        let b = pipe.bind()?
+        let job = b.add(0, u).build()?
+        let vb = dev.vertex_buffer(verts)?
+        let target = dev.render_target(256, 256)?
+        let depth = dev.depth_texture(256, 256)?
+        target.draw_depth(Color.rgb(0.06, 0.08, 0.11), depth, 1.0, |var pass| {
+            pass.use_job(job)?
+            pass.vertices(vb)?
+            return pass.draw(36)
+        })?
+        let px = target.read_rgba()?
+        write_ppm(path, 256, 256, px)?
+    }
+    return Ok(path)
+}

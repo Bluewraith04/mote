@@ -394,10 +394,21 @@ impl Dump<'_> {
                 Some(len) => format!("[{}; {}]", self.ty(*element), self.expr(*len)),
                 None => format!("[{}]", self.ty(*element)),
             },
-            TypeKind::Function { send, params, ret } => {
+            TypeKind::Function { send, extern_c, params, ret } => {
                 let params: Vec<String> =
                     params.iter().map(|p| format!("{}{}", if p.is_var { "var " } else { "" }, self.ty(p.ty))).collect();
-                format!("{}({}) -> {}", if *send { "Send " } else { "" }, params.join(", "), self.ty(*ret))
+                let prefix = if *extern_c {
+                    "extern \"C\" fn"
+                } else if *send {
+                    "Send fn"
+                } else {
+                    "fn"
+                };
+                format!("{prefix}({}) -> {}", params.join(", "), self.ty(*ret))
+            }
+            TypeKind::TraitObj { path, args, send } => {
+                let base = format!("{}{}", self.path(path), self.type_args(args));
+                if *send { format!("dyn ({base} + Send)") } else { format!("dyn {base}") }
             }
             TypeKind::Union(members) => members.iter().map(|&t| self.ty(t)).collect::<Vec<_>>().join(" | "),
             TypeKind::SelfType => "Self".into(),

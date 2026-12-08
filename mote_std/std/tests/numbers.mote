@@ -101,3 +101,26 @@ test "an overflow is a fault in a task" {
     let h = spawn { return top + 1 }
     assert(h.await().is_err(), "the task faults")
 }
+
+test "bit scans trailing_zeros, leading_zeros, count_ones" {
+    assert_eq((0x8 as UInt64).trailing_zeros(), 3)
+    assert_eq((0 as UInt32).trailing_zeros(), 32)
+    assert_eq((0 as UInt64).leading_zeros(), 64)
+    assert_eq((1 as UInt64).leading_zeros(), 63)
+    assert_eq((0xFF as UInt8).count_ones(), 8)
+    assert_eq((0 - 1).count_ones(), 64)
+    assert_eq((0 as Int8).trailing_zeros(), 8)
+    assert_eq((0 as UInt16).leading_zeros(), 16)
+    assert_eq((8).trailing_zeros(), 3)
+    assert_eq((1).leading_zeros(), 63)
+    assert_eq((0 - 1 as Int8).count_ones(), 8)
+    assert_eq((1 as Int16).leading_zeros(), 15)
+    assert_eq((3 as Int32).count_ones(), 2)
+}
+
+test "mask shifts drop high bits without faulting" {
+    let top: UInt64 = (1 as UInt64) << 63
+    assert_eq(top << 1, 0 as UInt64)
+    assert_eq(top.wrapping_shl(1), 0 as UInt64)
+    assert_eq(top.wrapping_shr(63), 1 as UInt64)
+}

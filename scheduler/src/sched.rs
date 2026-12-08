@@ -1,4 +1,4 @@
-//! The scheduler: workers with their queues, the task state machine, parking, timers, descriptors, preemption, seeded schedules and the deadlock report.
+//! The scheduler: workers with their queues, the task state machine, parking, timers, descriptors, preemption and the deadlock report.
 
 use std::any::Any;
 use std::cell::{Cell, UnsafeCell};
@@ -24,9 +24,6 @@ const NO_TIMER: u64 = u64::MAX;
 /// Bytes of the OS stack of a worker, on which runtime and native calls run.
 const WORKER_STACK_BYTES: usize = 8 << 20;
 
-/// The most polls a seeded task runs before it is preempted.
-const MAX_SEEDED_POLLS: u64 = 16;
-
 /// Nanoseconds a task a worker queued for itself waits before another worker may steal it.
 const STEAL_AFTER: u64 = 50_000;
 
@@ -43,10 +40,6 @@ pub struct Config {
     pub main_stack_bytes: usize,
     /// Run time after which a task is asked to yield; zero turns preemption off.
     pub slice: Duration,
-    /// One worker, a virtual clock, and a seeded order: one seed gives one schedule.
-    pub seed: Option<u64>,
-    /// Record a trace of the schedule.
-    pub trace: bool,
     /// Parked time after which a task's stack is copied out and its pages are released; `None` never.
     pub cold_after: Option<Duration>,
 }
@@ -59,14 +52,8 @@ impl Config {
             spawn_stack_bytes: TASK_STACK_BYTES,
             main_stack_bytes: MAIN_STACK_BYTES,
             slice: Duration::from_millis(10),
-            seed: None,
-            trace: false,
             cold_after: Some(Duration::from_secs(1)),
         }
-    }
-
-    pub fn seeded(seed: u64) -> Self {
-        Self { workers: 1, slice: Duration::ZERO, seed: Some(seed), trace: true, cold_after: None, ..Self::new() }
     }
 }
 
@@ -132,6 +119,9 @@ pub struct Deadlock {
     pub tasks: Vec<ParkedTask>,
 }
 
+/// Called with the deadlock instead of the default report.
+pub type DeadlockHook = Arc<dyn Fn(&Deadlock) + Send + Sync>;
+
 impl fmt::Display for Deadlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "deadlock: {} tasks wait and nothing can wake them", self.tasks.len())?;
@@ -142,19 +132,7 @@ impl fmt::Display for Deadlock {
     }
 }
 
-/// One step of a schedule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TraceEvent {
-    Spawn(u64),
-    Run(u64),
-    Yield(u64),
-    Park(u64),
-    Wake(u64),
-    Done(u64),
-    /// The virtual clock jumped to this time.
-    Jump(u64),
-}
-
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SchedStats {
     pub spawned: usize,
@@ -183,27 +161,10 @@ enum Action {
     Done,
 }
 
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        let mut rng = Rng(seed ^ 0x9E37_79B9_7F4A_7C15);
-        rng.next(1);
-        rng
-    }
-
-    fn next(&mut self, below: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) % below.max(1)
-    }
-}
-
 pub(crate) struct Shared {
     config: Config,
     clock: Clock,
-    main_slab: Slab,
+    main_slab: Option<Slab>,
     spawn_slab: Slab,
     queues: Vec<Mutex<VecDeque<Arc<Task>>>>,
     injector: Mutex<VecDeque<Arc<Task>>>,
@@ -229,16 +190,19 @@ pub(crate) struct Shared {
     shutdown: AtomicBool,
     outcome: Mutex<Option<Outcome>>,
     outcome_cv: Condvar,
-    rng: Mutex<Rng>,
-    trace: Mutex<Vec<TraceEvent>>,
     current_context: Vec<AtomicPtr<TaskContext>>,
     switch_count: Vec<AtomicU64>,
+    #[cfg(test)]
     spawned: AtomicUsize,
+    #[cfg(test)]
     steals: AtomicUsize,
+    #[cfg(test)]
     timers_fired: AtomicUsize,
+    #[cfg(test)]
     compacted: AtomicUsize,
     /// Held while a stack is copied out or back, and by whoever reads a stack that is not running.
     stack_guard: Mutex<()>,
+    deadlock_hook: Mutex<Option<DeadlockHook>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -246,12 +210,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    fn new(config: Config) -> Result<Arc<Self>, SysError> {
+    fn new(config: Config, with_main_slab: bool) -> Result<Arc<Self>, SysError> {
         let workers = config.workers.max(1);
-        let seeded = config.seed.is_some();
-        let clock = if seeded { Clock::virtual_time() } else { Clock::real() };
+        let clock = Clock::real();
         Ok(Arc::new(Self {
-            main_slab: Slab::new(1, config.main_stack_bytes)?,
+            main_slab: if with_main_slab { Some(Slab::new(1, config.main_stack_bytes)?) } else { None },
             spawn_slab: Slab::new(config.spawn_slots, config.spawn_stack_bytes)?,
             queues: (0..workers).map(|_| Mutex::new(VecDeque::new())).collect(),
             injector: Mutex::new(VecDeque::new()),
@@ -273,33 +236,25 @@ impl Shared {
             shutdown: AtomicBool::new(false),
             outcome: Mutex::new(None),
             outcome_cv: Condvar::new(),
-            rng: Mutex::new(Rng::new(config.seed.unwrap_or(0))),
-            trace: Mutex::new(Vec::new()),
             current_context: (0..workers).map(|_| AtomicPtr::new(ptr::null_mut())).collect(),
             switch_count: (0..workers).map(|_| AtomicU64::new(0)).collect(),
+            #[cfg(test)]
             spawned: AtomicUsize::new(0),
+            #[cfg(test)]
             steals: AtomicUsize::new(0),
+            #[cfg(test)]
             timers_fired: AtomicUsize::new(0),
+            #[cfg(test)]
             compacted: AtomicUsize::new(0),
             stack_guard: Mutex::new(()),
+            deadlock_hook: Mutex::new(None),
             clock,
             config,
         }))
     }
 
-    fn seeded(&self) -> bool {
-        self.config.seed.is_some()
-    }
-
-    fn trace(&self, event: TraceEvent) {
-        if self.config.trace {
-            lock(&self.trace).push(event);
-        }
-    }
-
     fn spawn_task(self: &Arc<Self>, name: String, entry: Box<dyn FnOnce() + Send>, is_main: bool) -> Arc<Task> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let polls_left = if self.seeded() { lock(&self.rng).next(MAX_SEEDED_POLLS) + 1 } else { 0 };
         let task = Arc::new(Task {
             id,
             name,
@@ -321,22 +276,18 @@ impl Shared {
             completion: Mutex::new(Completion::default()),
             finished: Condvar::new(),
             panic: Mutex::new(None),
-            polls_left: AtomicU64::new(polls_left),
         });
-        if self.seeded() {
-            task.poll_word().store(1, Ordering::SeqCst);
-        }
         lock(&self.registry).insert(id, task.clone());
+        #[cfg(test)]
         self.spawned.fetch_add(1, Ordering::SeqCst);
         self.live.fetch_add(1, Ordering::SeqCst);
         self.runnable.fetch_add(1, Ordering::SeqCst);
-        self.trace(TraceEvent::Spawn(id));
         self.push_ready(task.clone(), true);
         task
     }
 
     fn slab_of(&self, task: &Task) -> &Slab {
-        if task.is_main { &self.main_slab } else { &self.spawn_slab }
+        if task.is_main { self.main_slab.as_ref().expect("main slab exists") } else { &self.spawn_slab }
     }
 
     /// Gives a task that has not run its slot and first frame; false when every slot is in use, and the task then waits for one.
@@ -373,7 +324,7 @@ impl Shared {
     /// Queues a ready task: on the queue of the worker that calls this, else on the shared one. A task that is not `eager` stays with the calling worker, which most often parks next; an idle worker is woken only when the queue holds a second task, and steals the first once it has waited `STEAL_AFTER`.
     fn push_ready(self: &Arc<Self>, task: Arc<Task>, eager: bool) {
         let own = match current_worker() {
-            Some(worker) if !self.seeded() && Arc::ptr_eq(&worker.shared, self) => Some(worker.index),
+            Some(worker) if Arc::ptr_eq(&worker.shared, self) => Some(worker.index),
             _ => None,
         };
         let mut wake = true;
@@ -421,7 +372,6 @@ impl Shared {
                 PARKED => {
                     if task.state.compare_exchange(PARKED, READY, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
                         self.runnable.fetch_add(1, Ordering::SeqCst);
-                        self.trace(TraceEvent::Wake(task.id));
                         self.push_ready(task.clone(), false);
                         return;
                     }
@@ -437,15 +387,6 @@ impl Shared {
     }
 
     fn find_task(&self, index: usize, tick: u64) -> Option<Arc<Task>> {
-        if self.seeded() {
-            let mut injector = lock(&self.injector);
-            if injector.is_empty() {
-                return None;
-            }
-            let at = lock(&self.rng).next(injector.len() as u64) as usize;
-            self.queued.fetch_sub(1, Ordering::SeqCst);
-            return injector.remove(at);
-        }
         if tick.is_multiple_of(61) && let Some(task) = lock(&self.injector).pop_front() {
             self.queued.fetch_sub(1, Ordering::SeqCst);
             return Some(task);
@@ -476,6 +417,7 @@ impl Shared {
             if stolen.is_empty() {
                 continue;
             }
+            #[cfg(test)]
             self.steals.fetch_add(1, Ordering::SeqCst);
             let first = stolen.remove(0);
             self.queued.fetch_sub(1, Ordering::SeqCst);
@@ -505,6 +447,7 @@ impl Shared {
             self.refresh_next_timer(&wheel);
             fired
         };
+        #[cfg(test)]
         self.timers_fired.fetch_add(fired.len(), Ordering::SeqCst);
         for task in fired {
             self.unpark(&task);
@@ -549,12 +492,12 @@ impl Shared {
                 }
             }
             task.cold.store(true, Ordering::SeqCst);
+            #[cfg(test)]
             self.compacted.fetch_add(1, Ordering::SeqCst);
         }
         if task.state.compare_exchange(COMPACTING, PARKED, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             task.state.store(READY, Ordering::SeqCst);
             self.runnable.fetch_add(1, Ordering::SeqCst);
-            self.trace(TraceEvent::Wake(task.id));
             self.push_ready(task.clone(), true);
         }
         self.waking.fetch_sub(1, Ordering::SeqCst);
@@ -584,7 +527,7 @@ impl Shared {
 
     fn poll_timeout_ms(&self) -> i32 {
         let next = self.next_timer.load(Ordering::SeqCst);
-        if next == NO_TIMER || self.clock.is_virtual() {
+        if next == NO_TIMER {
             return -1;
         }
         let delta = next.saturating_sub(self.clock.now());
@@ -622,18 +565,16 @@ impl Shared {
                 return true;
             }
             if let Some(report) = self.deadlock() {
-                lock(&self.outcome).get_or_insert(Outcome::Deadlock(report));
+                let hook = lock(&self.deadlock_hook).clone();
+                lock(&self.outcome).get_or_insert(Outcome::Deadlock(report.clone()));
                 self.outcome_cv.notify_all();
                 self.shutdown.store(true, Ordering::SeqCst);
                 drop(idle);
+                if let Some(hook) = hook {
+                    hook(&report);
+                }
                 self.wake_all();
                 return false;
-            }
-            let next = self.next_timer.load(Ordering::SeqCst);
-            if self.clock.is_virtual() && next != NO_TIMER && self.poller.waiting() == 0 && self.foreign.load(Ordering::SeqCst) == 0 {
-                self.clock.advance_to(next);
-                self.trace(TraceEvent::Jump(next));
-                return true;
             }
             if !idle.polling {
                 idle.polling = true;
@@ -695,7 +636,6 @@ impl Shared {
             }
         }
         lock(&self.registry).remove(&task.id);
-        self.trace(TraceEvent::Done(task.id));
         self.live.fetch_sub(1, Ordering::SeqCst);
         self.runnable.fetch_sub(1, Ordering::SeqCst);
         if !task.is_main && self.live.load(Ordering::SeqCst) > 0 {
@@ -769,7 +709,6 @@ impl Worker {
         self.current.set(Arc::as_ptr(&task));
         shared.current_context[self.index].store(task.context.get(), Ordering::SeqCst);
         shared.switch_count[self.index].fetch_add(1, Ordering::SeqCst);
-        shared.trace(TraceEvent::Run(task.id));
         // SAFETY: the task's saved pointer is a prepared or suspended stack nothing runs on, and `sched_sp` outlives the call.
         unsafe { switch::switch(self.sched_sp.get(), *task.sp.get()) };
         shared.current_context[self.index].store(ptr::null_mut(), Ordering::SeqCst);
@@ -777,14 +716,12 @@ impl Worker {
         match self.action.replace(Action::None) {
             Action::Yield => {
                 task.state.store(READY, Ordering::SeqCst);
-                shared.trace(TraceEvent::Yield(task.id));
                 shared.push_ready(task, false);
             }
             Action::Park => {
                 task.parked_at.store(shared.clock.now(), Ordering::SeqCst);
                 task.cold.store(false, Ordering::SeqCst);
                 if task.state.compare_exchange(PARKING, PARKED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-                    shared.trace(TraceEvent::Park(task.id));
                     shared.runnable.fetch_sub(1, Ordering::SeqCst);
                 } else {
                     task.state.store(READY, Ordering::SeqCst);
@@ -1114,6 +1051,95 @@ fn foreign_source_of(shared: &Arc<Shared>) -> ForeignSource {
     ForeignSource { shared: shared.clone() }
 }
 
+/// A background scheduler pool that starts lazily when an OS thread escapes to `spawn` / `scope`.
+pub struct BackgroundScheduler {
+    shared: Arc<Shared>,
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    stopped: AtomicBool,
+}
+
+impl BackgroundScheduler {
+    /// Starts the background worker pool, ticker, and scavenger for `config`.
+    pub fn start(config: Config) -> Result<Self, SysError> {
+        Self::start_with(config, 1, None)
+    }
+
+    /// Starts the background worker pool with an initial foreign-activity count and optional deadlock hook.
+    pub fn start_with(config: Config, initial_foreign: usize, deadlock_hook: Option<DeadlockHook>) -> Result<Self, SysError> {
+        let shared = Shared::new(config, false)?;
+        shared.foreign.store(initial_foreign, Ordering::SeqCst);
+        *lock(&shared.deadlock_hook) = deadlock_hook;
+        let workers = shared.queues.len();
+        let mut threads = Vec::with_capacity(workers + 2);
+        for index in 0..workers {
+            let shared = shared.clone();
+            let handle = std::thread::Builder::new()
+                .name(format!("mote-worker-{index}"))
+                .stack_size(WORKER_STACK_BYTES)
+                .spawn(move || worker_main(shared, index))
+                .expect("a worker thread");
+            threads.push(handle);
+        }
+        if shared.config.slice > Duration::ZERO {
+            let shared = shared.clone();
+            threads.push(std::thread::Builder::new().name("mote-ticker".to_string()).spawn(move || ticker(shared)).expect("a ticker thread"));
+        }
+        if let Some(after) = shared.config.cold_after {
+            let shared = shared.clone();
+            threads.push(std::thread::Builder::new().name("mote-scavenger".to_string()).spawn(move || scavenger(shared, after)).expect("a scavenger thread"));
+        }
+        Ok(Self { shared, threads: Mutex::new(threads), stopped: AtomicBool::new(false) })
+    }
+
+    /// Spawns a task on the background pool.
+    pub fn spawn(&self, f: impl FnOnce() + Send + 'static) -> TaskHandle {
+        let task = self.shared.spawn_task("task".to_string(), Box::new(f), false);
+        TaskHandle { task, shared: self.shared.clone() }
+    }
+
+    /// Keeps the background pool from treating an active external thread as a deadlock.
+    pub fn foreign_source(&self) -> ForeignSource {
+        foreign_source_of(&self.shared)
+    }
+
+    /// Marks an OS thread or port as active so the background pool does not declare deadlock.
+    pub fn enter_foreign(&self) {
+        self.shared.foreign.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Marks an OS thread or port as parked/closed and wakes idle workers to check for deadlock.
+    pub fn leave_foreign(&self) {
+        self.shared.foreign.fetch_sub(1, Ordering::SeqCst);
+        self.shared.wake_all();
+    }
+
+    /// Stops all background workers and unmaps the task stack slabs.
+    pub fn shutdown(&self) {
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.shared.shutdown.store(true, Ordering::SeqCst);
+        self.shared.wake_all();
+        let threads = std::mem::take(&mut *lock(&self.threads));
+        for handle in threads {
+            let _ = handle.join();
+        }
+        // SAFETY: the workers have stopped, so no task runs again; the frames of abandoned tasks are never read.
+        unsafe {
+            if let Some(main_slab) = &self.shared.main_slab {
+                main_slab.unmap();
+            }
+            self.shared.spawn_slab.unmap();
+        }
+    }
+}
+
+impl Drop for BackgroundScheduler {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 /// A scheduler: workers, a clock and a set of tasks.
 pub struct Scheduler {
     shared: Arc<Shared>,
@@ -1122,7 +1148,7 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(config: Config) -> Result<Self, SysError> {
-        Ok(Self { shared: Shared::new(config)?, started: AtomicBool::new(false) })
+        Ok(Self { shared: Shared::new(config, true)?, started: AtomicBool::new(false) })
     }
 
     /// Runs `main` as the main task on the workers; it returns when `main` does, or with the report when nothing can make progress.
@@ -1143,11 +1169,11 @@ impl Scheduler {
                 let shared = shared.clone();
                 std::thread::Builder::new().name(format!("mote-worker-{index}")).stack_size(WORKER_STACK_BYTES).spawn_scoped(scope, move || worker_main(shared, index)).expect("a worker thread");
             }
-            if shared.config.slice > Duration::ZERO && !shared.seeded() {
+            if shared.config.slice > Duration::ZERO {
                 let shared = shared.clone();
                 scope.spawn(move || ticker(shared));
             }
-            if let Some(after) = shared.config.cold_after && !shared.seeded() {
+            if let Some(after) = shared.config.cold_after {
                 let shared = shared.clone();
                 scope.spawn(move || scavenger(shared, after));
             }
@@ -1161,7 +1187,9 @@ impl Scheduler {
         });
         // SAFETY: the workers have stopped, so no task runs again; the frames of abandoned tasks are never read.
         unsafe {
-            shared.main_slab.unmap();
+            if let Some(main_slab) = &shared.main_slab {
+                main_slab.unmap();
+            }
             shared.spawn_slab.unmap();
         }
         let outcome = lock(&shared.outcome).take().expect("an outcome");
@@ -1176,11 +1204,7 @@ impl Scheduler {
         }
     }
 
-    /// The schedule recorded when `Config::trace` is on.
-    pub fn trace(&self) -> Vec<TraceEvent> {
-        lock(&self.shared.trace).clone()
-    }
-
+    #[cfg(test)]
     pub fn stats(&self) -> SchedStats {
         let shared = &self.shared;
         SchedStats {
@@ -1212,7 +1236,7 @@ impl Scheduler {
 
     /// Whether the stacks of the run are still mapped.
     pub fn stacks_mapped(&self) -> bool {
-        self.shared.spawn_slab.is_mapped() || self.shared.main_slab.is_mapped()
+        self.shared.spawn_slab.is_mapped() || self.shared.main_slab.as_ref().is_some_and(Slab::is_mapped)
     }
 }
 
@@ -1228,6 +1252,11 @@ pub fn current() -> TaskHandle {
 /// Whether the calling code runs in a task.
 pub fn in_a_task() -> bool {
     current_task().is_some()
+}
+
+/// The `TaskContext` pointer of the currently running scheduler task, if any.
+pub fn current_context() -> *mut TaskContext {
+    current_task().map_or(ptr::null_mut(), |task| task.context.get())
 }
 
 pub fn spawn(f: impl FnOnce() + Send + 'static) -> TaskHandle {
@@ -1316,7 +1345,7 @@ pub fn cleanup_begin() {
     let _order = lock(&task.cancel_lock);
     task.cleaning.store(true, Ordering::SeqCst);
     task.cancelled.store(false, Ordering::SeqCst);
-    task.poll_word().store(u64::from(shared_of_current().seeded()), Ordering::SeqCst);
+    task.poll_word().store(0, Ordering::SeqCst);
     task.stack_limit_word().store(task.real_limit.load(Ordering::SeqCst) as u64, Ordering::SeqCst);
 }
 
@@ -1328,21 +1357,7 @@ pub fn poll_point() -> Poll {
         task.poll_word().store(1, Ordering::SeqCst);
         return Poll::Cancelled;
     }
-    let shared = shared_of_current();
-    let preempt = if shared.seeded() {
-        task.poll_word().store(1, Ordering::SeqCst);
-        let left = task.polls_left.load(Ordering::SeqCst);
-        if left <= 1 {
-            task.polls_left.store(lock(&shared.rng).next(MAX_SEEDED_POLLS) + 1, Ordering::SeqCst);
-            true
-        } else {
-            task.polls_left.store(left - 1, Ordering::SeqCst);
-            false
-        }
-    } else {
-        flagged
-    };
-    if preempt {
+    if flagged {
         yield_now();
     }
     Poll::Continue

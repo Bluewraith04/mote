@@ -3,7 +3,7 @@
 use mote_base::Interner;
 use mote_semantics::{BinaryOp, Program, TyKind, UnaryOp};
 
-use crate::facts::live::{ends_with, live_in, live_out};
+use crate::facts::live::{clear_bit, ends_with, get_bit, live_in_bits, live_out_bits, set_bit};
 use crate::intrinsics;
 use crate::ir::{Callee, Function, Inst, Op};
 use crate::uses::{reads, writes};
@@ -40,6 +40,7 @@ fn removable(function: &Function, program: &Program, interner: &Interner, inst: 
         | Op::Stream { .. }
         | Op::FrameLoad(_)
         | Op::Detach(_) => true,
+        Op::Index { checked: false, .. } => true,
         Op::Unary { op, .. } => match op {
             UnaryOp::Neg => matches!(result, Some(TyKind::Float(_))),
             UnaryOp::Not | UnaryOp::BitNot => true,
@@ -55,27 +56,27 @@ fn removable(function: &Function, program: &Program, interner: &Interner, inst: 
 
 /// Removes the instructions that are removable and whose results are dead; true when something went.
 pub(super) fn remove(function: &mut Function, program: &Program, interner: &Interner) -> bool {
-    let count = function.regs.len();
-    let live_in = live_in(function);
+    let (live_in, words) = live_in_bits(function);
+    let mut live = vec![0u64; words];
     let ids: Vec<_> = function.blocks.iter().map(|(id, _)| id).collect();
     let mut changed = false;
     for id in ids {
         let block = &function.blocks[id];
-        let mut live = live_out(block, &live_in, count);
+        live_out_bits(block, &live_in, words, &mut live);
         for reg in ends_with(function, &block.term) {
-            live[reg.index()] = true;
+            set_bit(&mut live, reg);
         }
         let mut keep = vec![true; block.insts.len()];
         for (at, inst) in block.insts.iter().enumerate().rev() {
-            if removable(function, program, interner, inst) && writes(inst).all(|reg| !live[reg.index()]) {
+            if removable(function, program, interner, inst) && writes(inst).all(|reg| !get_bit(&live, reg)) {
                 keep[at] = false;
                 continue;
             }
             for reg in writes(inst) {
-                live[reg.index()] = false;
+                clear_bit(&mut live, reg);
             }
             for reg in reads(&inst.op) {
-                live[reg.index()] = true;
+                set_bit(&mut live, reg);
             }
         }
         if keep.iter().all(|&kept| kept) {

@@ -34,7 +34,7 @@ pub struct Random {
     }
 
     /// A generator seeded from the system's source.
-    pub fn system() -> Result<Random, Error> {
+    pub fn system() -> Result<Random, StdError> {
         return Ok(Random.seeded(system_int()?))
     }
 

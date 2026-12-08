@@ -1,9 +1,19 @@
 // The constructors of elements: text, buttons and the boxes that hold them.
-import { Attr, Element, ElementKind } from .element
+import { Element, ElementKind, default_style } from .element
 import { ACCENT, Font, WHITE } from .theme
 
 fn make(kind: ElementKind, label: String, kids: List<Element>) -> Element {
-    return Element { kind: kind, label: label, kids: kids, attrs: [], grows: false, outer: 0, click: null }
+    return Element {
+        kind: kind,
+        label: label,
+        kids: kids,
+        style: default_style(),
+        id_name: "",
+        grows: false,
+        outer: 0,
+        click: null,
+        error: ""
+    }
 }
 
 /// A line of text, 16 pixels high.

@@ -194,7 +194,7 @@ fn a_cell_shared_with_a_closure_that_stays_inside_does_not_escape() {
 
 #[test]
 fn a_closure_that_is_returned_takes_its_cell_with_it() {
-    let got = allocations("fn f() -> () -> Int {\n var c = 0\n return || {\n c += 1\n return c\n }\n}", "f");
+    let got = allocations("fn f() -> fn() -> Int {\n var c = 0\n return || {\n c += 1\n return c\n }\n}", "f");
     assert_eq!(got, ["newcell: escapes", "closure: escapes"]);
 }
 

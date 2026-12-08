@@ -1,17 +1,37 @@
 use std::collections::HashMap;
 
 use mote_base::{Arena, Id, Span, Symbol};
-use mote_semantics::{BinaryOp, Conversion, DefId, Instance, ModuleId, TyId, UnaryOp};
+use mote_semantics::{BinaryOp, Conversion, DefId, GenericArg, Instance, ModuleId, TyId, UnaryOp};
 
 pub type FuncId = Id<Function>;
 pub type BlockId = Id<Block>;
 pub type RegId = Id<Reg>;
+
+/// Key identifying a concrete type's vtable for a trait instantiation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct VtableKey {
+    pub concrete: TyId,
+    pub trait_def: DefId,
+    pub trait_args: Vec<GenericArg>,
+}
+
+/// Vtable metadata for a `(concrete_ty, trait_def, trait_args)` pair.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Vtable {
+    pub concrete: TyId,
+    pub trait_def: DefId,
+    pub trait_args: Vec<GenericArg>,
+    pub needs_box_for_value: bool,
+    pub methods: Vec<FuncId>,
+}
 
 /// Every function of a program.
 #[derive(Clone, Default)]
 pub struct Module {
     pub functions: Arena<Function>,
     pub instances: HashMap<Instance, FuncId>,
+    pub vtables: Vec<Vtable>,
+    pub vtable_index: HashMap<VtableKey, u32>,
     /// Runs each start-up step once, before any entry.
     pub start: Option<FuncId>,
     /// The functions a run can begin at, in the order the program lists them.
@@ -121,6 +141,8 @@ pub enum Callee {
     Intrinsic(Symbol),
     /// An `extern` function bound to a library.
     Native(DefId),
+    /// A dynamically dispatched method call on a `dyn Trait` value.
+    TraitObjMethod { trait_def: DefId, method: DefId, method_index: u32 },
 }
 
 /// One step. The type of `dest` is the type of the result.
@@ -153,9 +175,9 @@ pub enum Op {
     TupleField { object: Operand, index: u32 },
     /// The number of elements of a list or array.
     Len(Operand),
-    /// Faults when the position is out of range or the key is missing.
-    Index { object: Operand, index: Operand },
-    SetIndex { object: Operand, index: Operand, value: Operand },
+    /// Faults when the position is out of range or the key is missing (unless `checked` is false).
+    Index { object: Operand, index: Operand, checked: bool },
+    SetIndex { object: Operand, index: Operand, value: Operand, checked: bool },
     Slice { object: Operand, start: Option<Operand>, end: Option<Operand>, inclusive: bool, step: Option<Operand> },
     SetSlice { object: Operand, start: Option<Operand>, end: Option<Operand>, inclusive: bool, value: Operand },
 

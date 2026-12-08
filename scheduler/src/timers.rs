@@ -1,7 +1,6 @@
-//! The clock, real or virtual, and the hierarchical timer wheel that fires tokens at their deadlines.
+//! The real-time clock and the hierarchical timer wheel that fires tokens at their deadlines.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Nanoseconds in one tick of the wheel; a deadline is rounded up to a tick.
@@ -11,37 +10,16 @@ const SLOT_BITS: u32 = 6;
 const SLOTS: usize = 1 << SLOT_BITS;
 const LEVELS: usize = 4;
 
-/// Nanoseconds since the scheduler started, from the system or advanced by hand.
-pub enum Clock {
-    Real(Instant),
-    Virtual(AtomicU64),
-}
+/// Nanoseconds since the scheduler started.
+pub struct Clock(Instant);
 
 impl Clock {
     pub fn real() -> Self {
-        Clock::Real(Instant::now())
-    }
-
-    pub fn virtual_time() -> Self {
-        Clock::Virtual(AtomicU64::new(0))
+        Clock(Instant::now())
     }
 
     pub fn now(&self) -> u64 {
-        match self {
-            Clock::Real(start) => start.elapsed().as_nanos() as u64,
-            Clock::Virtual(now) => now.load(Ordering::SeqCst),
-        }
-    }
-
-    pub fn is_virtual(&self) -> bool {
-        matches!(self, Clock::Virtual(_))
-    }
-
-    /// Moves a virtual clock forward to `ns`; it never goes back, and a real clock ignores this.
-    pub fn advance_to(&self, ns: u64) {
-        if let Clock::Virtual(now) = self {
-            now.fetch_max(ns, Ordering::SeqCst);
-        }
+        self.0.elapsed().as_nanos() as u64
     }
 }
 
@@ -209,24 +187,12 @@ mod tests {
     }
 
     #[test]
-    fn timers_a_virtual_clock_moves_only_when_told_and_never_back() {
-        let clock = Clock::virtual_time();
-        assert_eq!(clock.now(), 0);
-        clock.advance_to(5_000);
-        clock.advance_to(3_000);
-        assert_eq!(clock.now(), 5_000);
-        assert!(clock.is_virtual());
-    }
-
-    #[test]
-    fn timers_a_real_clock_runs_and_ignores_being_advanced() {
+    fn timers_a_real_clock_runs_forward() {
         let clock = Clock::real();
         let first = clock.now();
         std::thread::sleep(std::time::Duration::from_millis(2));
-        clock.advance_to(u64::MAX);
         let second = clock.now();
         assert!(second >= first + 2_000_000 && second < 10_000_000_000);
-        assert!(!clock.is_virtual());
     }
 
     #[test]

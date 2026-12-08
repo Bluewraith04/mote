@@ -88,6 +88,9 @@ fn failure_text(def: DefId, error: &NativeError, program: &Program, interner: &I
         (NativeReason::VoidParameter, index) => format!("parameter `{}` cannot be `Null`", param(index)),
         (NativeReason::ArrayResult, _) => format!("the result cannot be `{ty}`"),
         (NativeReason::PortResult, _) => "the result cannot be a `PortEnd`".into(),
+        (NativeReason::BlockingCallback, _) => "an `extern \"C\" fn` callback cannot cross a `@blocking` extern; the helper thread is not a Mote thread".into(),
+        (NativeReason::StructByValue, None) => format!("`@repr(C)` struct `{ty}` cannot be returned by value from a `@blocking` extern or a callback; use `Pointer<{ty}>`"),
+        (NativeReason::StructByValue, index) => format!("`@repr(C)` parameter `{}` of type `{ty}` must be `var` or `Pointer<{ty}>` in a `@blocking` extern or a callback", param(index)),
         (NativeReason::Unsupported, None) => format!("the result of type `{ty}` has no C type"),
         (NativeReason::Unsupported, index) => format!("parameter `{}` of type `{ty}` has no C type", param(index)),
     }

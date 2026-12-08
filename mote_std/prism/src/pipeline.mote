@@ -1,0 +1,46 @@
+// Shader modules and compute pipelines.
+
+import std.traits.Closeable
+import { prism_compute_pipeline_free, prism_shader_free } from ._lib
+
+/// Compiled WGSL `wgpu::ShaderModule` handle.
+pub class ShaderModule: (Closeable) {
+    handle: Int
+    closed: AtomicBool
+
+    pub fn from_raw(handle: Int) -> ShaderModule {
+        return ShaderModule { handle: handle, closed: AtomicBool.new(false) }
+    }
+
+    pub fn raw(self) -> Int { return self.handle }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            if self.handle != 0 {
+                let _ = prism_shader_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}
+
+/// Compiled `wgpu::ComputePipeline` handle.
+pub class ComputePipeline: (Closeable) {
+    handle: Int
+    closed: AtomicBool
+
+    pub fn from_raw(handle: Int) -> ComputePipeline {
+        return ComputePipeline { handle: handle, closed: AtomicBool.new(false) }
+    }
+
+    pub fn raw(self) -> Int { return self.handle }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            if self.handle != 0 {
+                let _ = prism_compute_pipeline_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}

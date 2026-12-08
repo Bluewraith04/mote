@@ -34,11 +34,20 @@ impl Lowering<'_, '_, '_> {
                 self.set(inst.dest, Some(len));
             }
             ("list_get" | "array_get", [sequence, index]) => {
-                let (at, element) = self.sequence_element(sequence, index, inst.span)?;
+                let (at, element) = self.sequence_element(sequence, index, inst.span, true)?;
+                self.read_into(inst.dest, at, element)?;
+            }
+            ("list_get_unchecked" | "array_get_unchecked", [sequence, index]) => {
+                let (at, element) = self.sequence_element(sequence, index, inst.span, false)?;
                 self.read_into(inst.dest, at, element)?;
             }
             ("list_set" | "array_set", [sequence, index, item]) => {
-                let (at, element) = self.sequence_element(sequence, index, inst.span)?;
+                let (at, element) = self.sequence_element(sequence, index, inst.span, true)?;
+                self.write(at, element, item)?;
+                self.keep(sequence, outs)?;
+            }
+            ("list_set_unchecked" | "array_set_unchecked", [sequence, index, item]) => {
+                let (at, element) = self.sequence_element(sequence, index, inst.span, false)?;
                 self.write(at, element, item)?;
                 self.keep(sequence, outs)?;
             }

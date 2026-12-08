@@ -1,0 +1,172 @@
+import { assert } from std.test
+import std.simd
+import std.mem.Buffer
+
+test "f32x4 arithmetic fma min max select sum" {
+    let a = F32x4.new(1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32)
+    let b = F32x4.splat(2.0 as Float32)
+    let c = a + b
+    let d = a * b
+    let e = a.fma(b, F32x4.splat(1.0 as Float32))
+    assert(c.sum() == (18.0 as Float32))
+    assert(d.sum() == (20.0 as Float32))
+    assert(e.sum() == (24.0 as Float32))
+    assert(a.min(b).sum() == (7.0 as Float32))
+    assert(a.max(b).sum() == (11.0 as Float32))
+    let m = a.gt(b)
+    let picked = F32x4.select(m, a, b)
+    assert(picked.sum() == (11.0 as Float32))
+    assert(a.min_lane() == (1.0 as Float32))
+    assert(a.max_lane() == (4.0 as Float32))
+}
+
+test "f64x2 array and pointer load store" {
+    var arr: [Float] = [1.0, 2.0, 3.0, 4.0]
+    let v0 = F64x2.load_array(arr, 0)
+    let v1 = F64x2.load_array(arr, 2)
+    let prod = v0 * v1
+    prod.store_array(arr, 0)
+    assert(arr[0] == 3.0 && arr[1] == 8.0)
+
+    with buf = Buffer<Float>.zeroed(4) {
+        let p = buf.as_ptr()
+        F64x2.new(5.0, 6.0).store_ptr(p, 0)
+        F64x2.new(7.0, 8.0).store_ptr(p, 2)
+        let s = F64x2.load_ptr(p, 0) + F64x2.load_ptr(p, 2)
+        assert(s.extract(0) == 12.0 && s.extract(1) == 14.0)
+        assert(s.sum() == 26.0)
+    }
+}
+
+test "i32x4 and i64x2 integer vectors" {
+    let x = I32x4.new(10 as Int32, -20 as Int32, 30 as Int32, -40 as Int32)
+    assert(x.abs().sum() == (100 as Int32))
+    assert(x.min_lane() == (-40 as Int32))
+    assert(x.max_lane() == (30 as Int32))
+
+    let y = I64x2.new(3, -5)
+    let z = I64x2.new(4, 2)
+    let p = y * z
+    assert(p.extract(0) == 12 && p.extract(1) == -10)
+    assert(y.abs().sum() == 8)
+    assert(y.min(z).sum() == -2)
+    assert(y.max(z).sum() == 6)
+}
+
+test "i16x8 and i8x16 dynamic lane extract replace" {
+    var v16 = I16x8.splat(2 as Int16)
+    var i = 0
+    while i < 8 {
+        v16 = v16.replace(i, (i + 1) as Int16)
+        i += 1
+    }
+    assert(v16.sum() == (36 as Int16))
+    assert(v16.extract(7) == (8 as Int16))
+
+    let v8 = I8x16.splat(3 as Int8)
+    assert(v8.sum() == (48 as Int8))
+}
+
+test "simd div neg sqrt bitwise comparisons and to_array" {
+    let a = F32x4.new(4.0 as Float32, 9.0 as Float32, 16.0 as Float32, 25.0 as Float32)
+    let b = F32x4.splat(2.0 as Float32)
+    assert((a - b).sum() == (46.0 as Float32))
+    assert((a / b).sum() == (27.0 as Float32))
+    assert((-b).sum() == (-8.0 as Float32))
+    assert(a.sqrt().sum() == (14.0 as Float32))
+    let arr = a.to_array()
+    assert(arr.len() == 4 && arr[0] == (4.0 as Float32) && arr[3] == (25.0 as Float32))
+
+    let x = I32x4.new(1 as Int32, 2 as Int32, 3 as Int32, 4 as Int32)
+    let y = I32x4.splat(2 as Int32)
+    let m_eq = x.eq(y)
+    let m_lt = x.lt(y)
+    let m_le = x.le(y)
+    let m_ge = x.ge(y)
+    let ones = I32x4.splat(1 as Int32)
+    let zeros = I32x4.zero()
+    assert(I32x4.select(m_eq, ones, zeros).sum() == (1 as Int32))
+    assert(I32x4.select(m_lt, ones, zeros).sum() == (1 as Int32))
+    assert(I32x4.select(m_le, ones, zeros).sum() == (2 as Int32))
+    assert(I32x4.select(m_ge, ones, zeros).sum() == (3 as Int32))
+
+    let p = I32x4.splat(0x0F as Int32)
+    let q = I32x4.splat(0x33 as Int32)
+    assert((p & q).extract(0) == (0x03 as Int32))
+    assert((p | q).extract(0) == (0x3F as Int32))
+    assert((p ^ q).extract(0) == (0x3C as Int32))
+    assert((~zeros).extract(0) == (-1 as Int32))
+}
+
+test "simd load_buffer and store_buffer across all vector types" {
+    with bf32 = Buffer<Float32>.zeroed(4) {
+        var b = bf32
+        F32x4.new(1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32).store_buffer(b, 0)
+        assert(F32x4.load_buffer(b, 0).sum() == (10.0 as Float32))
+    }
+    with bf64 = Buffer<Float>.zeroed(2) {
+        var b = bf64
+        F64x2.new(3.0, 7.0).store_buffer(b, 0)
+        assert(F64x2.load_buffer(b, 0).sum() == 10.0)
+    }
+    with bi32 = Buffer<Int32>.zeroed(4) {
+        var b = bi32
+        I32x4.splat(5 as Int32).store_buffer(b, 0)
+        assert(I32x4.load_buffer(b, 0).sum() == (20 as Int32))
+    }
+    with bi64 = Buffer<Int>.zeroed(2) {
+        var b = bi64
+        I64x2.new(11, 22).store_buffer(b, 0)
+        assert(I64x2.load_buffer(b, 0).sum() == 33)
+    }
+    with bi16 = Buffer<Int16>.zeroed(8) {
+        var b = bi16
+        I16x8.splat(2 as Int16).store_buffer(b, 0)
+        assert(I16x8.load_buffer(b, 0).sum() == (16 as Int16))
+    }
+    with bi8 = Buffer<Int8>.zeroed(16) {
+        var b = bi8
+        I8x16.splat(1 as Int8).store_buffer(b, 0)
+        assert(I8x16.load_buffer(b, 0).sum() == (16 as Int8))
+    }
+}
+
+test "simd bulk f32 and f64 array ops with tail" {
+    let a32: [Float32] = [1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32, 5.0 as Float32]
+    let b32: [Float32] = [2.0 as Float32, 4.0 as Float32, 6.0 as Float32, 8.0 as Float32, 10.0 as Float32]
+    let c32: [Float32] = [1.0 as Float32, 1.0 as Float32, 1.0 as Float32, 1.0 as Float32, 1.0 as Float32]
+    var out32: [Float32] = [0.0 as Float32; 5]
+
+    simd.add_f32(a32, b32, out32)
+    assert(simd.sum_f32(out32) == (45.0 as Float32))
+    simd.sub_f32(b32, a32, out32)
+    assert(simd.sum_f32(out32) == (15.0 as Float32))
+    simd.mul_f32(a32, b32, out32)
+    assert(simd.sum_f32(out32) == (110.0 as Float32))
+    simd.div_f32(b32, a32, out32)
+    assert(simd.sum_f32(out32) == (10.0 as Float32))
+    simd.fma_f32(a32, b32, c32, out32)
+    assert(simd.sum_f32(out32) == (115.0 as Float32))
+    simd.scale_f32(a32, 3.0 as Float32, out32)
+    assert(simd.sum_f32(out32) == (45.0 as Float32))
+    assert(simd.dot_f32(a32, b32) == (110.0 as Float32))
+
+    let a64: [Float] = [1.0, 2.0, 3.0]
+    let b64: [Float] = [2.0, 4.0, 6.0]
+    let c64: [Float] = [1.0, 1.0, 1.0]
+    var out64: [Float] = [0.0; 3]
+
+    simd.add_f64(a64, b64, out64)
+    assert(simd.sum_f64(out64) == 18.0)
+    simd.sub_f64(b64, a64, out64)
+    assert(simd.sum_f64(out64) == 6.0)
+    simd.mul_f64(a64, b64, out64)
+    assert(simd.sum_f64(out64) == 28.0)
+    simd.div_f64(b64, a64, out64)
+    assert(simd.sum_f64(out64) == 6.0)
+    simd.fma_f64(a64, b64, c64, out64)
+    assert(simd.sum_f64(out64) == 31.0)
+    simd.scale_f64(a64, 3.0, out64)
+    assert(simd.sum_f64(out64) == 18.0)
+    assert(simd.dot_f64(a64, b64) == 28.0)
+}

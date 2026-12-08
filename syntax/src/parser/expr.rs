@@ -392,6 +392,7 @@ impl Parser<'_> {
                 | T::Arrow
                 | T::Pipe
                 | T::Var
+                | T::Fn
                 | T::Plus
                 | T::Minus
                 | T::Star

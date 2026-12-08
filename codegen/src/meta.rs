@@ -32,7 +32,7 @@ fn shown_of(program: &Program, interner: &Interner, ty: mote_semantics::TyId) ->
         TyKind::FixedArray(..) => Shown::FixedArray,
         TyKind::Array(_) => Shown::Array,
         TyKind::Optional(_) => Shown::Optional,
-        TyKind::Union(_) | TyKind::Any => Shown::Union,
+        TyKind::Union(_) | TyKind::Any | TyKind::TraitObj { .. } => Shown::Union,
         TyKind::Function(_) => Shown::Closure,
         TyKind::Builtin { kind, .. } => match kind {
             BuiltinTy::List => Shown::List,

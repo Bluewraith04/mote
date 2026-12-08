@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use mote_abi::{FaultKind, MotePort, TaskContext, TypeId, ELEMENTS_OFFSET, PUSH_CLOSED, PUSH_FULL, PUSH_QUEUED, TASK_CANCELLED};
 use mote_heap::Object;
-use mote_scheduler::{self as scheduler, ForeignSource, TaskHandle, Wake};
+use mote_scheduler::{self as scheduler, ForeignSource, Wake};
 
 use crate::channels::{first_in, join, leave, Failure};
 use crate::collect::Top;
 use crate::report::{backtrace, FaultReport};
 use crate::state::Runtime;
+use crate::waiter::Waiter;
 
 /// The word of a `Port` handle that holds the reference to its `PortShared`.
 const PORT: u32 = 8;
@@ -29,10 +30,20 @@ struct PortState {
     closed: bool,
     /// The `Receiver` closed: no message is taken.
     receiver_closed: bool,
-    /// The tasks that wait for a message.
-    parked: Vec<TaskHandle>,
+    /// The mutators that wait for a message.
+    parked: Vec<Waiter>,
     /// Keeps a wait from being a deadlock while the port is open.
     source: Option<ForeignSource>,
+    /// Decrements `Runtime::open_ports` when a non-scripted OS-thread port closes or drops.
+    on_close: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Drop for PortState {
+    fn drop(&mut self) {
+        if let Some(close) = self.on_close.take() {
+            close();
+        }
+    }
 }
 
 /// What a library holds a `MotePort *` to: the messages and the state of one port.
@@ -42,8 +53,18 @@ pub struct PortShared {
 }
 
 impl PortShared {
-    fn new(mode: PortMode, source: Option<ForeignSource>) -> Arc<Self> {
-        Arc::new(Self { mode, state: Mutex::new(PortState { source, ..PortState::default() }) })
+    fn new(mode: PortMode, source: Option<ForeignSource>, on_close: Option<Box<dyn FnOnce() + Send>>) -> Arc<Self> {
+        Arc::new(Self {
+            mode,
+            state: Mutex::new(PortState {
+                messages: VecDeque::new(),
+                closed: false,
+                receiver_closed: false,
+                parked: Vec::new(),
+                source,
+                on_close,
+            }),
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, PortState> {
@@ -65,31 +86,37 @@ impl PortShared {
             state.messages.push_back(bytes.to_vec());
             std::mem::take(&mut state.parked)
         };
-        woken.iter().for_each(TaskHandle::unpark);
+        Waiter::wake_all(woken);
         PUSH_QUEUED
     }
 
     /// The library finished.
     pub fn close(&self) {
-        let (woken, source) = {
+        let (woken, source, on_close) = {
             let mut state = self.lock();
             state.closed = true;
-            (std::mem::take(&mut state.parked), state.source.take())
+            (std::mem::take(&mut state.parked), state.source.take(), state.on_close.take())
         };
-        woken.iter().for_each(TaskHandle::unpark);
+        Waiter::wake_all(woken);
         drop(source);
+        if let Some(on_close) = on_close {
+            on_close();
+        }
     }
 
     /// The `Receiver` closed: the messages left are dropped and no more are taken.
     pub fn receiver_close(&self) {
-        let (woken, source) = {
+        let (woken, source, on_close) = {
             let mut state = self.lock();
             state.receiver_closed = true;
             state.messages.clear();
-            (std::mem::take(&mut state.parked), state.source.take())
+            (std::mem::take(&mut state.parked), state.source.take(), state.on_close.take())
         };
-        woken.iter().for_each(TaskHandle::unpark);
+        Waiter::wake_all(woken);
         drop(source);
+        if let Some(on_close) = on_close {
+            on_close();
+        }
     }
 
     /// Whether no message can come and none is left.
@@ -176,7 +203,24 @@ impl Runtime {
     pub fn port_new(&self, context: &mut TaskContext, channel: Object, ty: TypeId, queue: i64) -> Result<Object, Failure> {
         let handle = self.alloc(context, ty, 0)?;
         let mode = if queue <= 0 { PortMode::Latest } else { PortMode::Queue(queue as usize) };
-        let shared = PortShared::new(mode, (!self.is_scripted()).then(scheduler::foreign_source));
+        let source = scheduler::in_a_task().then(scheduler::foreign_source);
+        let on_close: Option<Box<dyn FnOnce() + Send>> = if !scheduler::in_a_task() {
+            self.open_port_enter();
+            // SAFETY: `Runtime` is always allocated inside an `Arc` via `Runtime::new`.
+            let weak = unsafe {
+                Arc::increment_strong_count(self as *const Self);
+                let arc = Arc::from_raw(self as *const Self);
+                Arc::downgrade(&arc)
+            };
+            Some(Box::new(move || {
+                if let Some(rt) = weak.upgrade() {
+                    rt.open_port_leave();
+                }
+            }))
+        } else {
+            None
+        };
+        let shared = PortShared::new(mode, source, on_close);
         handle.set_word(PORT, Arc::into_raw(shared.clone()) as u64);
         self.ports.lock().expect("the ports").add(&shared);
         self.attach_port(channel, shared);
@@ -208,7 +252,7 @@ impl Runtime {
     /// Takes a message of the port into a new array at `dest`: 1 for a message, 0 when none can come or none is there and the call does not wait, and 2 when a wait ended with none.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn port_recv(&self, context: &mut TaskContext, top: Top, channel: Object, number: usize, port: &Arc<PortShared>, dest: usize, wait: bool, deadline: Option<u64>) -> u64 {
-        let me = Self::waiter();
+        let me = self.waiter_id(context);
         let (message, others) = {
             let mut channels = self.channels.lock().expect("the channels");
             let mut state = port.lock();
@@ -220,37 +264,38 @@ impl Runtime {
                     (message, others)
                 }
                 None => {
-                    let over = deadline.is_some_and(|at| scheduler::now() >= at);
+                    let over = deadline.is_some_and(|at| self.now_ns() >= at);
                     if state.closed && state.messages.is_empty() || state.receiver_closed || !wait || over {
                         leave(channels.receivers(number), me);
                         let others = if state.messages.is_empty() { Vec::new() } else { std::mem::take(&mut state.parked) };
                         drop(state);
                         drop(channels);
-                        others.iter().for_each(TaskHandle::unpark);
+                        Waiter::wake_all(others);
                         return 0;
                     }
                     join(channels.receivers(number), me);
-                    state.parked.push(scheduler::current());
+                    let (waiter, park, _) = self.prepare_wait(context);
+                    state.parked.push(waiter);
                     drop(state);
                     drop(channels);
-                    let park = || match deadline {
-                        Some(at) => scheduler::park_timeout(at.saturating_sub(scheduler::now()), "a port"),
-                        None => scheduler::park_on("a port"),
+                    let wake = match deadline {
+                        Some(at) => self.park_waiter_timeout(context, top, park, at.saturating_sub(self.now_ns()), "a port"),
+                        None => self.park_waiter(context, top, park, "a port"),
                     };
-                    if self.blocked(context, top, park) == Wake::Cancelled {
+                    if wake == Wake::Cancelled {
                         let others = {
                             let mut channels = self.channels.lock().expect("the channels");
                             leave(channels.receivers(number), me);
                             std::mem::take(&mut port.lock().parked)
                         };
-                        others.iter().for_each(TaskHandle::unpark);
+                        Waiter::wake_all(others);
                         self.end_task(context, TASK_CANCELLED, None);
                     }
                     return 2;
                 }
             }
         };
-        others.iter().for_each(TaskHandle::unpark);
+        Waiter::wake_all(others);
         let (element, ..) = self.buffer(channel);
         match self.alloc(context, element, message.len() as u64) {
             Ok(array) => {

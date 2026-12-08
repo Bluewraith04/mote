@@ -1,19 +1,18 @@
-// What a window tells the program, what the program answers, and the key codes.
+// What a window tells the program and the key codes.
 
-/// What a window tells the program; `Click` names the element under the point, `Wheel` is in hundredths of a notch, `Key` is a raylib key code and `Text` a typed code point.
+/// What a window tells the program; `Click` names the element under the point, `Wheel` is in hundredths of a notch, `Key` is a key code, `Text` is a typed code point, and `Wake` signals a channel update.
 pub enum Event {
     Click(String?, Int, Int, Int)
     Key(Int)
+    KeyDown(Int, Bool)
+    KeyUp(Int)
     Text(Int)
     Wheel(Int, Int, Int, Int)
+    MouseMove(Int, Int, Int, Int)
+    Release(Int, Int, Int)
     Resized(Int, Int)
     Close
-}
-
-/// What the program answers an event with: the next state, or the last one.
-pub enum Next<S> {
-    Continue(S)
-    Quit(S)
+    Wake
 }
 
 pub let KEY_SPACE = 32
@@ -25,3 +24,9 @@ pub let KEY_RIGHT = 262
 pub let KEY_LEFT = 263
 pub let KEY_DOWN = 264
 pub let KEY_UP = 265
+pub let KEY_LSHIFT = 340
+pub let KEY_LCTRL = 341
+pub let KEY_LALT = 342
+pub let KEY_RSHIFT = 344
+pub let KEY_RCTRL = 345
+pub let KEY_RALT = 346

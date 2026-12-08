@@ -1,0 +1,7 @@
+start
+test "a StdError compares, clones, shows itself and has no source"
+passed
+test "a ContextError names its message and keeps the cause as its source"
+passed
+test "with_context wraps an error and passes a value through"
+passed

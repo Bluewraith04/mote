@@ -10,6 +10,7 @@ pub enum Scalar {
     F32,
     F64,
     Ref,
+    V128,
 }
 
 impl Scalar {
@@ -19,6 +20,7 @@ impl Scalar {
             Scalar::I16 => 2,
             Scalar::I32 | Scalar::F32 => 4,
             Scalar::I64 | Scalar::F64 | Scalar::Ref => 8,
+            Scalar::V128 => 16,
         }
     }
 
@@ -39,7 +41,7 @@ impl Scalar {
         Scalar::ALL.get(usize::from(tag)).copied()
     }
 
-    pub const ALL: [Scalar; 7] = [Scalar::I8, Scalar::I16, Scalar::I32, Scalar::I64, Scalar::F32, Scalar::F64, Scalar::Ref];
+    pub const ALL: [Scalar; 8] = [Scalar::I8, Scalar::I16, Scalar::I32, Scalar::I64, Scalar::F32, Scalar::F64, Scalar::Ref, Scalar::V128];
 }
 
 #[cfg(test)]
@@ -60,7 +62,7 @@ mod tests {
             assert_eq!(scalar.layout(), Layout::new(scalar.size(), scalar.size()));
         }
         let sizes: Vec<u32> = Scalar::ALL.iter().map(|scalar| scalar.size()).collect();
-        assert_eq!(sizes, [1, 2, 4, 8, 4, 8, 8]);
+        assert_eq!(sizes, [1, 2, 4, 8, 4, 8, 8, 16]);
     }
 
     #[test]
@@ -69,7 +71,7 @@ mod tests {
             assert_eq!(scalar.tag() as usize, index);
             assert_eq!(Scalar::from_tag(scalar.tag()), Some(*scalar));
         }
-        assert_eq!(Scalar::from_tag(7), None);
+        assert_eq!(Scalar::from_tag(8), None);
     }
 
     #[test]

@@ -1,0 +1,12 @@
+[package]
+name = "zed-mote"
+version = "0.2.2"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+[dependencies]
+zed_extension_api = "0.7.0"

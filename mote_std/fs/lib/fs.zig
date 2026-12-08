@@ -92,6 +92,7 @@ const win = struct {
     extern "kernel32" fn FindClose(hFindFile: HANDLE) callconv(.winapi) i32;
     extern "kernel32" fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr: [*]const u8, cbMultiByte: i32, lpWideCharStr: ?[*]u16, cchWideChar: i32) callconv(.winapi) i32;
     extern "kernel32" fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr: [*]const u16, cchWideChar: i32, lpMultiByteStr: ?[*]u8, cbMultiByte: i32, lpDefaultChar: ?[*:0]const u8, lpUsedDefaultChar: ?*i32) callconv(.winapi) i32;
+    extern "kernel32" fn GetStdHandle(nStdHandle: u32) callconv(.winapi) HANDLE;
 };
 
 fn win_to_utf16(alloc: std.mem.Allocator, text: []const u8) ?[:0]u16 {
@@ -156,6 +157,22 @@ fn slice(pointer: [*]u8, length: i64, count: i64) []u8 {
 /// A descriptor as a system call argument; a negative one is a bad descriptor to the kernel.
 fn fd_of(fd: i64) usize {
     return @bitCast(fd);
+}
+
+export fn fs_stdio(which: i64) i64 {
+    if (which < 0 or which > 2) return -22;
+    if (is_windows) {
+        const code: i32 = switch (which) {
+            0 => -10,
+            1 => -11,
+            else => -12,
+        };
+        const h = win.GetStdHandle(@bitCast(code));
+        if (h == null or h == win.INVALID_HANDLE_VALUE) return -9;
+        return @intCast(@intFromPtr(h));
+    } else {
+        return which;
+    }
 }
 
 export fn fs_open(path: [*:0]const u8, flags: i64, mode: i64) i64 {

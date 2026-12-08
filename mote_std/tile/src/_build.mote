@@ -6,7 +6,7 @@ import { Length, Slot, View } from .view
 /// The handler of the element with a tag.
 pub struct Click {
     pub tag: String
-    pub run: (Any) -> Any
+    pub run: fn(Any) -> Any
 }
 
 /// What an element tree builds: the view to draw and the handlers by tag.

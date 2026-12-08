@@ -1,7 +1,7 @@
 // Methods and trait conformances for String; lengths and offsets count UTF-8 bytes.
-import { Clone, Debug, Display, Eq, Ord } from std.traits
-import Span from std.collections
-import StrView from std.string
+import std.traits.{ Clone, Debug, Display, Eq, Ord }
+import std.collections.{ Span }
+import std.string.{ StrView }
 
 extend String: (Display, Debug, Eq, Ord, Clone) {
     pub fn eq(self, other: String) -> Bool { return self == other }
@@ -23,12 +23,8 @@ extend String: (Display, Debug, Eq, Ord, Clone) {
     pub fn trim(self) -> String { return @__string_trim(self) }
     pub fn repeat(self, count: Int) -> String { return @__string_repeat(self, count) }
     pub fn contains(self, needle: String) -> Bool { return @__string_find(self, needle) != null }
-    pub fn starts_with(self, prefix: String) -> Bool { return @__string_find(self, prefix) == 0 }
-    pub fn ends_with(self, suffix: String) -> Bool {
-        let at = @__string_rfind(self, suffix)
-        if at == null { return false }
-        return at + @__string_len(suffix) == @__string_len(self)
-    }
+    pub fn starts_with(self, prefix: String) -> Bool { return self.view().starts_with(prefix.view()) }
+    pub fn ends_with(self, suffix: String) -> Bool { return self.view().ends_with(suffix.view()) }
     pub fn split(self, separator: String) -> List<String> { return @__string_split(self, separator) }
     pub fn find(self, needle: String) -> Int? { return @__string_find(self, needle) }
     pub fn rfind(self, needle: String) -> Int? { return @__string_rfind(self, needle) }

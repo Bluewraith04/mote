@@ -103,32 +103,38 @@ impl Lowering<'_, '_, '_> {
                 let zero = self.b.ins().iconst(types::I64, 0);
                 self.call_mem(mem::FREE, addr, zero, zero, zero);
             }
-            ("ptr_offset", [ptr_op, delta_op]) => {
+            ("ptr_offset" | "ptr_offset_nonnull", [ptr_op, delta_op]) => {
                 let (ptr_ty, addr) = self.ptr_addr(ptr_op)?;
                 let ptr_id = self.env.types.id(ptr_ty);
                 let (_, stride, _) = self.pointer_elem(ptr_ty)?;
-                let is_null = self.b.ins().icmp_imm(IntCC::Equal, addr, 0);
-                self.fault_if(is_null, FaultKind::NullPointer, inst.span);
+                if name == "ptr_offset" {
+                    let is_null = self.b.ins().icmp_imm(IntCC::Equal, addr, 0);
+                    self.fault_if(is_null, FaultKind::NullPointer, inst.span);
+                }
                 let delta = self.operand(delta_op, TyId::INT)?.expect("pointer offset");
                 let byte_delta = self.b.ins().imul_imm(delta, i64::from(stride));
                 let next = self.b.ins().iadd(addr, byte_delta);
                 self.store_ptr(inst.dest, ptr_id, next)?;
             }
-            ("ptr_load", [ptr_op, index_op]) => {
+            ("ptr_load" | "ptr_load_nonnull", [ptr_op, index_op]) => {
                 let (ptr_ty, addr) = self.ptr_addr(ptr_op)?;
                 let (elem_id, stride, _) = self.pointer_elem(ptr_ty)?;
-                let is_null = self.b.ins().icmp_imm(IntCC::Equal, addr, 0);
-                self.fault_if(is_null, FaultKind::NullPointer, inst.span);
+                if name == "ptr_load" {
+                    let is_null = self.b.ins().icmp_imm(IntCC::Equal, addr, 0);
+                    self.fault_if(is_null, FaultKind::NullPointer, inst.span);
+                }
                 let index = self.operand(index_op, TyId::INT)?.expect("pointer index");
                 let byte_off = self.b.ins().imul_imm(index, i64::from(stride));
                 let elem_addr = self.b.ins().iadd(addr, byte_off);
                 self.read_into(inst.dest, Addr { base: elem_addr, offset: 0 }, elem_id)?;
             }
-            ("ptr_store", [ptr_op, index_op, val_op]) => {
+            ("ptr_store" | "ptr_store_nonnull", [ptr_op, index_op, val_op]) => {
                 let (ptr_ty, addr) = self.ptr_addr(ptr_op)?;
                 let (elem_id, stride, _) = self.pointer_elem(ptr_ty)?;
-                let is_null = self.b.ins().icmp_imm(IntCC::Equal, addr, 0);
-                self.fault_if(is_null, FaultKind::NullPointer, inst.span);
+                if name == "ptr_store" {
+                    let is_null = self.b.ins().icmp_imm(IntCC::Equal, addr, 0);
+                    self.fault_if(is_null, FaultKind::NullPointer, inst.span);
+                }
                 let index = self.operand(index_op, TyId::INT)?.expect("pointer index");
                 let byte_off = self.b.ins().imul_imm(index, i64::from(stride));
                 let elem_addr = self.b.ins().iadd(addr, byte_off);

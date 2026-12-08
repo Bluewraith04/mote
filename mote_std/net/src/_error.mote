@@ -3,9 +3,9 @@
 let TIMED_OUT = -4097
 
 /// The error for a negated errno or resolver code, naming what was asked.
-pub fn failure(code: Int, what: String) -> Error {
-    if code == TIMED_OUT { return Error.new(ErrorKind.TimedOut, "${what}: timed out") }
-    if code <= -10000 { return Error.new(ErrorKind.NotFound, "${what}: the name does not resolve") }
+pub fn failure(code: Int, what: String) -> StdError {
+    if code == TIMED_OUT { return StdError.new(ErrorKind.TimedOut, "${what}: timed out") }
+    if code <= -10000 { return StdError.new(ErrorKind.NotFound, "${what}: the name does not resolve") }
     let errno = -code
     var kind = ErrorKind.Other
     var text = "error ${errno}"
@@ -41,5 +41,5 @@ pub fn failure(code: Int, what: String) -> Error {
     } else if errno == 113 {
         text = "host unreachable"
     }
-    return Error.new(kind, "${what}: ${text}")
+    return StdError.new(kind, "${what}: ${text}")
 }

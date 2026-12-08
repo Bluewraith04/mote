@@ -1,0 +1,117 @@
+// Offscreen compute-to-render particle system sharing a single `GpuBuffer<Particle>`.
+
+import { cos, sin } from std.math
+import {
+    Color,
+    RenderSpec,
+    USAGE_COPY_DST,
+    USAGE_COPY_SRC,
+    USAGE_STORAGE,
+    USAGE_VERTEX,
+    Vec2f,
+    Vec4f,
+    device,
+} from prism
+import { write_ppm } from .ppm
+
+struct QuadVert {
+    pos: Vec2f
+}
+
+struct Particle {
+    pos: Vec2f
+    vel: Vec2f
+    color: Vec4f
+}
+
+const COMPUTE_WGSL = "struct Particle {
+    pos: vec2<f32>,
+    vel: vec2<f32>,
+    color: vec4<f32>,
+};
+@group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < arrayLength(&particles)) {
+        var p = particles[i];
+        p.pos = p.pos + p.vel * 0.25;
+        particles[i] = p;
+    }
+}"
+
+const RENDER_WGSL = "struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(
+    @location(0) qpos: vec2<f32>,
+    @location(1) ppos: vec2<f32>,
+    @location(2) _pvel: vec2<f32>,
+    @location(3) color: vec4<f32>,
+) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4<f32>(ppos + qpos * 0.04, 0.0, 1.0);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}"
+
+pub fn run(out_dir: String) -> Result<String, StdError> {
+    let quad: [QuadVert] = [
+        QuadVert { pos: Vec2f.new(-1.0, -1.0) },
+        QuadVert { pos: Vec2f.new( 1.0, -1.0) },
+        QuadVert { pos: Vec2f.new(-1.0,  1.0) },
+        QuadVert { pos: Vec2f.new( 1.0,  1.0) },
+    ]
+    let idx: [UInt16] = [0 as UInt16, 1 as UInt16, 2 as UInt16, 2 as UInt16, 1 as UInt16, 3 as UInt16]
+    let n = 64
+    var init = [Particle { pos: Vec2f.new(0.0, 0.0), vel: Vec2f.new(0.0, 0.0), color: Vec4f.new(1.0, 1.0, 1.0, 1.0) }; 64]
+    var i = 0
+    while i < n {
+        let t = (i as Float) / (n as Float)
+        let angle = t * 6.2831853
+        let vx = (cos(angle) * 2.4) as Float32
+        let vy = (sin(angle) * 2.4) as Float32
+        init[i] = Particle {
+            pos: Vec2f.new(0.0, 0.0),
+            vel: Vec2f.new(vx, vy),
+            color: Vec4f.new(1.0, (0.3 + t * 0.7) as Float32, (1.0 - t * 0.8) as Float32, 0.9),
+        }
+        i += 1
+    }
+    let path = "${out_dir}/particles.ppm"
+    with dev = device()? {
+        let pbuf = dev.buffer_from_array<Particle>(init, USAGE_STORAGE | USAGE_VERTEX | USAGE_COPY_DST | USAGE_COPY_SRC)?
+        let ckernel = dev.compile_wgsl_auto(COMPUTE_WGSL, 64, 1, 1)?
+        let cjob = ckernel.bind().add(0, pbuf).build()?
+        cjob.dispatch_for(n, 1, 1)?
+
+        let rpipe = dev.render(
+            RenderSpec.new(RENDER_WGSL)
+                .vertex<QuadVert>(0)
+                .instance<Particle>(1)
+                .blend_alpha()
+        )?
+        let vb = dev.vertex_buffer(quad)?
+        let ib = dev.index_buffer_u16(idx)?
+        let target = dev.render_target(256, 256)?
+        target.draw(Color.rgb(0.03, 0.04, 0.07), |var pass| {
+            pass.use_kernel(rpipe)?
+            pass.vertices(vb, 0)?
+            pass.vertices(pbuf, 1)?
+            pass.indices_u16(ib)?
+            return pass.draw_indexed(6, n)
+        })?
+        let px = target.read_rgba()?
+        write_ppm(path, 256, 256, px)?
+    }
+    return Ok(path)
+}

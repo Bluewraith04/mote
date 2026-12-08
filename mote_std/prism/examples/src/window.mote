@@ -1,0 +1,76 @@
+// Live windowed `pane.Window.open_raw` + `gpu.Surface` swapchain demo.
+
+import { Event, KEY_ESCAPE, Window } from pane
+import { Color, RenderSpec, Vec2f, Vec4f, device } from prism
+
+struct Vert {
+    pos: Vec2f
+    color: Vec4f
+}
+
+const SHADER = "struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4<f32>(pos, 0.0, 1.0);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}"
+
+pub fn run() -> Result<Null, StdError> {
+    var win = Window.open_raw(640, 480, "Mote GPU Window")?
+    let nh = win.native_handle()
+    if nh == null {
+        win.close()
+        return Err(StdError.other("native window handle unavailable"))
+    }
+    let verts: [Vert] = [
+        Vert { pos: Vec2f.new( 0.0,  0.7), color: Vec4f.new(1.0, 0.25, 0.25, 1.0) },
+        Vert { pos: Vec2f.new(-0.7, -0.6), color: Vec4f.new(0.25, 1.0, 0.35, 1.0) },
+        Vert { pos: Vec2f.new( 0.7, -0.6), color: Vec4f.new(0.25, 0.5, 1.0, 1.0) },
+    ]
+    with dev = device()? {
+        var surf = dev.surface(nh.kind, nh.display, nh.window, nh.pixel_width, nh.pixel_height)?
+        let pipe = dev.render(RenderSpec.new(SHADER).vertex<Vert>().target(surf.format()))?
+        let vb = dev.vertex_buffer(verts)?
+        var running = true
+        while running {
+            surf.frame(Color.rgb(0.08, 0.09, 0.13), |var pass| {
+                pass.use_kernel(pipe)?
+                pass.vertices(vb)?
+                return pass.draw(3)
+            })?
+            let ev = win.next()
+            match ev {
+                Some(e) => {
+                    match e {
+                        Close => { running = false }
+                        Key(code) => {
+                            if code == KEY_ESCAPE { running = false }
+                        }
+                        Resized(_, _) => {
+                            if let Some(cur) = win.native_handle() {
+                                if cur.pixel_width > 0 && cur.pixel_height > 0 {
+                                    surf.resize(cur.pixel_width, cur.pixel_height)?
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                None => { running = false }
+            }
+        }
+    }
+    win.close()
+    return Ok(null)
+}

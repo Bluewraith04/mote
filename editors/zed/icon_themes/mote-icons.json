@@ -1,0 +1,31 @@
+{
+  "$schema": "https://zed.dev/schema/icon_themes/v0.3.0.json",
+  "name": "Mote Icons",
+  "author": "Warith Ogunwoolu",
+  "themes": [
+    {
+      "name": "Mote Icons Light",
+      "appearance": "light",
+      "file_suffixes": {
+        "mote": "mote"
+      },
+      "file_icons": {
+        "mote": {
+          "path": "./icons/mote.svg"
+        }
+      }
+    },
+    {
+      "name": "Mote Icons Dark",
+      "appearance": "dark",
+      "file_suffixes": {
+        "mote": "mote"
+      },
+      "file_icons": {
+        "mote": {
+          "path": "./icons/mote-dark.svg"
+        }
+      }
+    }
+  ]
+}

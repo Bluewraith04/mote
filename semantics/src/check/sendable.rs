@@ -25,6 +25,7 @@ impl Cx<'_> {
         match kind {
             TyKind::Error | TyKind::Infer(_) | TyKind::Unit | TyKind::Bool | TyKind::String | TyKind::Int(_) | TyKind::Float(_) => true,
             TyKind::Param { .. } | TyKind::Any => false,
+            TyKind::TraitObj { send, .. } => send,
             TyKind::Builtin { kind, .. } => kind.is_handle(),
             TyKind::Array(element) | TyKind::FixedArray(element, _) => self.plain_element(element),
             TyKind::Optional(inner) => self.sendable(inner, seen),

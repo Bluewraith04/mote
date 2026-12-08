@@ -359,7 +359,7 @@ impl<'a> Analysis<'a> {
                     self.mark_written(&everything);
                 }
             }
-            Callee::Native(_) => self.opaque(&all),
+            Callee::Native(_) | Callee::TraitObjMethod { .. } => self.opaque(&all),
             Callee::Intrinsic(name) => match intrinsics::lookup(self.interner.resolve(*name)) {
                 Some(row) => {
                     if row.parks() || row.writes() {

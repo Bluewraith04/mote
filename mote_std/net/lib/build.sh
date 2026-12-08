@@ -6,7 +6,7 @@ cache=$(mktemp -d)
 trap 'rm -rf "$cache"' EXIT
 zig build-lib "$here/net.zig" -dynamic -OReleaseSafe -fPIC -fstrip -fno-stack-check -fsingle-threaded --cache-dir "$cache" --global-cache-dir "$cache" -femit-bin="$MOTE_LIB_OUT/libnet.so" -fno-emit-h
 zig build-lib "$here/net.zig" -static -OReleaseSafe -fPIC -fstrip -fno-stack-check -fsingle-threaded -fno-compiler-rt --cache-dir "$cache" --global-cache-dir "$cache" -femit-bin="$MOTE_LIB_OUT/libnet.a" -fno-emit-h
-cargo build --release --offline --manifest-path "$here/../rust/Cargo.toml" --target-dir "$here/../rust/target"
+cargo build --release --manifest-path "$here/../rust/Cargo.toml" --target-dir "$here/../rust/target"
 cp "$here/../rust/target/release/libnettls.so" "$MOTE_LIB_OUT/"
 # The archive keeps only its tls_ symbols global, so its Rust std cannot clash with the one in the runtime.
 ld -r --whole-archive "$here/../rust/target/release/libnettls.a" -o "$cache/nettls.o"

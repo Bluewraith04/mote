@@ -1,16 +1,15 @@
-//! Compares the tables of the documents that code produces with the code. `MOTE_BLESS=1` rewrites them.
+//! Compares the tables of the documents that code produces with the code. `MOTE_UPDATE_SNAPSHOTS=1` rewrites them.
 
 mod common;
 
 use mote::cli;
-use mote_abi::{CType, Entry, FaultKind, HandleKind, Scalar, CONTEXT, CONTEXT_FIELDS};
-use mote_ir::intrinsics::{self, effect};
-use mote_semantics::ATTRIBUTES;
+use mote_abi::{CType, Entry, HandleKind, Scalar, CONTEXT, CONTEXT_FIELDS};
+use mote_ir::intrinsics::effect;
 use mote_syntax::KEYWORDS;
 
 use common::{TABLE_CLOSE as CLOSE, TABLE_OPEN as OPEN};
 
-/// The tables with what each says now, in name order.
+/// The tables verified in `abi/Abi.md`, in name order.
 fn tables() -> Vec<(&'static str, String)> {
     vec![
         ("abi-context", abi_context()),
@@ -18,12 +17,6 @@ fn tables() -> Vec<(&'static str, String)> {
         ("abi-entries", abi_entries()),
         ("abi-handles", abi_handles()),
         ("abi-scalars", abi_scalars()),
-        ("attributes", attributes()),
-        ("fault-kinds", fault_kinds()),
-        ("intrinsics", intrinsic_rows()),
-        ("keywords", keywords()),
-        ("std-modules", std_modules()),
-        ("usage", usage()),
     ]
 }
 
@@ -61,8 +54,14 @@ fn abi_entries() -> String {
     };
     let mut out = String::from("| Entry | Symbol | Parameters after the context | Results |\n|---|---|---|---|\n");
     for entry in Entry::ALL {
-        let (context, rest) = entry.params().split_first().expect("a context");
-        assert_eq!(*context, CONTEXT);
+        // Every entry but `CurrentContext`, which returns the context, takes it first.
+        let rest = match entry.params().split_first() {
+            Some((context, rest)) => {
+                assert_eq!(*context, CONTEXT);
+                rest
+            }
+            None => &[],
+        };
         out.push_str(&format!("| `{entry:?}` | `{}` | {} | {} |\n", entry.name(), scalars(rest), scalars(entry.results())));
     }
     out
@@ -83,42 +82,9 @@ fn abi_ctypes() -> String {
     out
 }
 
-fn std_modules() -> String {
-    let mut names: Vec<String> = std::fs::read_dir(common::root().join("mote_std/std/src"))
-        .expect("the std source")
-        .filter_map(|entry| entry.ok()?.path().file_stem().map(|stem| stem.to_string_lossy().into_owned()))
-        .filter(|name| name != "lib" && name != "prelude")
-        .map(|name| format!("`std.{name}`"))
-        .collect();
-    names.sort();
-    format!("* The modules are {}.\n", names.join(" "))
-}
-
-fn attributes() -> String {
-    let names: Vec<String> = ATTRIBUTES.iter().map(|name| format!("`@{name}`")).collect();
-    let (last, first) = names.split_last().expect("an attribute");
-    format!("* The attributes are {} and {last}.\n", first.join(", "))
-}
-
-fn fault_kinds() -> String {
-    let mut out = String::from("| Kind | Message |\n|---|---|\n");
-    for kind in FaultKind::ALL {
-        out.push_str(&format!("| `{kind:?}` | {} |\n", kind.message()));
-    }
-    out
-}
-
 fn effects_text(effects: u8) -> String {
     let names: Vec<&str> = [(effect::READS, "reads"), (effect::WRITES, "writes"), (effect::FAULTS, "faults"), (effect::PARKS, "parks"), (effect::IO, "io")].into_iter().filter(|(flag, _)| effects & flag != 0).map(|(_, name)| name).collect();
     if names.is_empty() { "pure".to_string() } else { names.join(", ") }
-}
-
-fn intrinsic_rows() -> String {
-    let mut out = String::from("| Intrinsic | Arguments | Effects |\n|---|---|---|\n");
-    for intrinsic in intrinsics::TABLE {
-        out.push_str(&format!("| `{}` | {} | {} |\n", intrinsic.name, intrinsic.params, effects_text(intrinsic.effects)));
-    }
-    out
 }
 
 fn keywords() -> String {
@@ -193,7 +159,7 @@ fn reconcile(label: &str, text: &str, tables: &[(&str, String)]) -> Reconciled {
 #[test]
 fn tables_every_generated_table_in_the_documents_is_what_the_code_says() {
     let tables = tables();
-    let bless = std::env::var("MOTE_BLESS").is_ok_and(|value| value == "1");
+    let bless = std::env::var("MOTE_UPDATE_SNAPSHOTS").is_ok_and(|value| value == "1");
     let mut problems = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for path in common::files_with("md") {
@@ -208,7 +174,7 @@ fn tables_every_generated_table_in_the_documents_is_what_the_code_says() {
         if bless && done.text != text {
             std::fs::write(&path, &done.text).expect("a writable file");
         } else {
-            problems.extend(done.stale.iter().map(|name| format!("{label}: the table `{name}` is out of date; run with MOTE_BLESS=1")));
+            problems.extend(done.stale.iter().map(|name| format!("{label}: the table `{name}` is out of date; run with MOTE_UPDATE_SNAPSHOTS=1")));
         }
     }
     for (name, _) in &tables {

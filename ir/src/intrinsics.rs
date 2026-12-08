@@ -51,8 +51,21 @@ const fn row(name: &'static str, params: usize, effects: u8) -> Intrinsic {
 
 /// The intrinsic with the name.
 pub fn lookup(name: &str) -> Option<&'static Intrinsic> {
-    TABLE.iter().find(|intrinsic| intrinsic.name == name)
+    TABLE.iter().chain(INTERNAL_TABLE.iter()).find(|intrinsic| intrinsic.name == name)
 }
+
+/// Compiler-internal intrinsics emitted by optimization passes, never exposed as user `@__...` builtins.
+pub static INTERNAL_TABLE: &[Intrinsic] = &[
+    row("array_get_unchecked", 2, READS),
+    row("array_set_unchecked", 3, WRITES),
+    row("list_get_unchecked", 2, READS),
+    row("list_set_unchecked", 3, WRITES),
+    row("ptr_offset_nonnull", 2, PURE),
+    row("ptr_load_nonnull", 2, READS),
+    row("ptr_store_nonnull", 3, WRITES),
+    row("simd_load_ptr_nonnull", 2, READS),
+    row("simd_store_ptr_nonnull", 3, WRITES),
+];
 
 pub static TABLE: &[Intrinsic] = &[
     // io, text conversion, faults
@@ -73,6 +86,9 @@ pub static TABLE: &[Intrinsic] = &[
     row("float_is_infinite", 1, PURE),
     row("float_to_int", 1, PURE),
     row("num_to_string", 1, PURE),
+    row("num_ctz", 1, PURE),
+    row("num_clz", 1, PURE),
+    row("num_popcnt", 1, PURE),
     row("num_wrapping_add", 2, PURE),
     row("num_wrapping_sub", 2, PURE),
     row("num_wrapping_mul", 2, PURE),
@@ -129,7 +145,10 @@ pub static TABLE: &[Intrinsic] = &[
     row("string_from_bytes", 1, PURE),
     // lists
     row("list_new", 0, PURE),
+    row("list_with_capacity", 1, FAULTS),
     row("list_len", 1, READS),
+    row("list_capacity", 1, READS),
+    row("list_reserve", 2, WRITES | FAULTS),
     row("list_push", 2, WRITES),
     row("list_pop", 1, WRITES),
     row("list_get", 2, READS | FAULTS),
@@ -197,6 +216,16 @@ pub static TABLE: &[Intrinsic] = &[
     row("task_view", 2, READS),
     row("task_value", 1, READS),
     row("sleep", 1, PARKS),
+    row("task_set_workers", 1, WRITES),
+    // threads
+    row("thread_spawn", 1, WRITES | FAULTS),
+    row("thread_spawn_with", 3, WRITES | FAULTS),
+    row("thread_join", 1, PARKS),
+    row("thread_is_finished", 1, READS),
+    row("thread_yield", 0, WRITES),
+    row("thread_current_id", 0, READS),
+    row("thread_is_main", 0, READS),
+    row("thread_available_parallelism", 0, READS),
     // channels
     row("channel_new", 1, FAULTS),
     row("sender_send", 2, WRITES | PARKS),
@@ -241,6 +270,37 @@ pub static TABLE: &[Intrinsic] = &[
     row("ptr_copy", 3, WRITES | FAULTS),
     row("ptr_zero", 2, WRITES | FAULTS),
     row("ptr_cast", 1, PURE),
+    // simd (v128)
+    row("simd_splat", 1, PURE),
+    row("simd_load_ptr", 2, READS | FAULTS),
+    row("simd_store_ptr", 3, WRITES | FAULTS),
+    row("simd_load_array", 2, READS | FAULTS),
+    row("simd_store_array", 3, WRITES | FAULTS),
+    row("simd_extract", 2, FAULTS),
+    row("simd_replace", 3, FAULTS),
+    row("simd_add", 2, PURE),
+    row("simd_sub", 2, PURE),
+    row("simd_mul", 2, PURE),
+    row("simd_div", 2, PURE),
+    row("simd_fma", 3, PURE),
+    row("simd_neg", 1, PURE),
+    row("simd_abs", 1, PURE),
+    row("simd_sqrt", 1, PURE),
+    row("simd_min", 2, PURE),
+    row("simd_max", 2, PURE),
+    row("simd_bitand", 2, PURE),
+    row("simd_bitor", 2, PURE),
+    row("simd_bitxor", 2, PURE),
+    row("simd_bitnot", 1, PURE),
+    row("simd_eq", 2, PURE),
+    row("simd_lt", 2, PURE),
+    row("simd_le", 2, PURE),
+    row("simd_gt", 2, PURE),
+    row("simd_ge", 2, PURE),
+    row("simd_select", 3, PURE),
+    row("simd_sum", 1, PURE),
+    row("simd_min_lane", 1, PURE),
+    row("simd_max_lane", 1, PURE),
 ];
 
 #[cfg(test)]

@@ -1,0 +1,73 @@
+import { assert, assert_eq } from std.test
+import join from std.string
+import sleep from std.task
+import get as env_get from env
+import { WatchEvent, WatchKind, Watcher, create_dir_all, remove_all, remove_file, write_string } from fs
+
+let watch_root = join((env_get("TEMP") ?? env_get("TMP") ?? "/tmp").split("\\"), "/") + "/mote-fs-watch-tests"
+
+fn watch_scratch(name: String) -> String {
+    let dir = watch_root + "/" + name
+    let _ = remove_all(dir)
+    create_dir_all(dir)!
+    return dir
+}
+
+test "watcher rejects empty roots and missing paths" {
+    let empty_res = Watcher.start([])
+    assert(empty_res.is_err(), "empty roots must fail")
+    let missing_res = Watcher.start([watch_root + "/does-not-exist"])
+    assert(missing_res.is_err(), "missing root must fail")
+}
+
+test "watcher detects created, modified, and removed files" {
+    let dir = watch_scratch("crud")
+    let target = dir + "/hello.txt"
+
+    with watcher = Watcher.start([dir], interval_ms = 25, debounce_ms = 30)! {
+        let rx = watcher.events()
+
+        write_string(target, "one")!
+        let ev1 = rx.recv_timeout(2000)!
+        assert(ev1.kind == WatchKind.Created, "expected Created")
+        assert_eq(ev1.path, target)
+
+        // Change content length so size always differs even on coarse mtime filesystems.
+        write_string(target, "one-two-three")!
+        let ev2 = rx.recv_timeout(2000)!
+        assert(ev2.kind == WatchKind.Modified, "expected Modified")
+        assert_eq(ev2.path, target)
+
+        remove_file(target)!
+        let ev3 = rx.recv_timeout(2000)!
+        assert(ev3.kind == WatchKind.Removed, "expected Removed")
+        assert_eq(ev3.path, target)
+    }
+
+    let _ = remove_all(dir)
+}
+
+test "watcher skips ignored directories and debounces bursts" {
+    let dir = watch_scratch("ignore-debounce")
+    create_dir_all(dir + "/.git")!
+    create_dir_all(dir + "/src")!
+
+    let watcher = Watcher.start([dir], ignore = [".git", "target"], interval_ms = 25, debounce_ms = 60)!
+    let rx = watcher.events()
+
+    write_string(dir + "/.git/HEAD", "ref: refs/heads/main\n")!
+    write_string(dir + "/src/a.txt", "1")!
+    write_string(dir + "/src/a.txt", "12")!
+    write_string(dir + "/src/a.txt", "12345")!
+
+    let ev = rx.recv_timeout(2000)!
+    assert_eq(ev.path, dir + "/src/a.txt")
+    assert(ev.kind == WatchKind.Created, "burst on new file collapses to Created")
+
+    sleep(100)
+    assert(rx.try_recv() == null, "no extra events from debounce burst or .git")
+
+    watcher.close()!
+    assert(watcher.close().is_err(), "second close fails")
+    let _ = remove_all(dir)
+}

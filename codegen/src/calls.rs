@@ -168,4 +168,118 @@ impl Lowering<'_, '_, '_> {
         }
         Ok(())
     }
+
+    /// A dynamically dispatched call through a `dyn Trait` vtable.
+    pub(crate) fn call_trait_obj(
+        &mut self,
+        inst: &Inst,
+        _trait_def: mote_semantics::DefId,
+        method: mote_semantics::DefId,
+        method_index: u32,
+        args: &[Operand],
+        outs: &[RegId],
+    ) -> Result<(), CompileError> {
+        let types = self.env.types;
+        let recv_ty = self.ty_of(&args[0]);
+        let mote_semantics::TyKind::TraitObj { args: trait_args, .. } = self.env.program.types.kind(recv_ty).clone() else {
+            return Err(CompileError::internal("dyn call receiver is not a trait object"));
+        };
+        let mut owner_args = vec![mote_semantics::GenericArg::Type(recv_ty)];
+        owner_args.extend(trait_args);
+        let Some(func_def) = self.env.program.defs[method].function() else {
+            return Err(CompileError::internal("dyn call target is not a function"));
+        };
+        let param_tys: Vec<(mote_abi::TypeId, bool)> = func_def
+            .params
+            .iter()
+            .zip(args[1..].iter())
+            .map(|(p, arg)| {
+                let concrete = if !self.env.program.types.any(p.ty, &|k| matches!(k, mote_semantics::TyKind::Param { .. })) {
+                    p.ty
+                } else if let mote_semantics::TyKind::Param { index, .. } = self.env.program.types.kind(p.ty) {
+                    owner_args.get(*index as usize).and_then(mote_semantics::GenericArg::as_type).unwrap_or_else(|| self.ty_of(arg))
+                } else {
+                    self.ty_of(arg)
+                };
+                (types.id(concrete), p.is_var)
+            })
+            .collect();
+        let ret_concrete = if let Some(dest) = inst.dest {
+            self.function.regs[dest].ty
+        } else if !self.env.program.types.any(func_def.ret, &|k| matches!(k, mote_semantics::TyKind::Param { .. })) {
+            func_def.ret
+        } else if let mote_semantics::TyKind::Param { index, .. } = self.env.program.types.kind(func_def.ret) {
+            owner_args.get(*index as usize).and_then(mote_semantics::GenericArg::as_type).unwrap_or(mote_semantics::TyId::UNIT)
+        } else {
+            mote_semantics::TyId::UNIT
+        };
+        let ret = types.id(ret_concrete);
+
+        let recv_addr = match args[0] {
+            Operand::Reg(reg) => self.reg_addr(reg)?,
+            Operand::Const(_) => self.spill_as(&args[0], types.id(recv_ty))?,
+        };
+        let vtable_ptr = self.load(ir::types::I64, recv_addr);
+        let data_word = self.load(ir::types::I64, recv_addr.at(mote_abi::TRAIT_OBJ_DATA_OFFSET));
+        let fn_ptr = self.load(ir::types::I64, Addr { base: vtable_ptr, offset: ((1 + method_index) * 8) as i32 });
+
+        let mut sig = ir::Signature::new(self.b.func.signature.call_conv);
+        sig.params.push(ir::AbiParam::new(ir::types::I64));
+        let mut values = vec![self.context];
+        let mut result_at = None;
+        if matches!(passing(&types.table, ret), Passing::Memory) {
+            sig.params.push(ir::AbiParam::new(ir::types::I64));
+            let at = self.temp(types.table.layout(ret).size);
+            values.push(self.address(at));
+            result_at = Some(at);
+        }
+        sig.params.push(ir::AbiParam::new(ir::types::I64));
+        values.push(data_word);
+
+        for (arg, &(param_id, _)) in args[1..].iter().zip(&param_tys) {
+            match passing(&types.table, param_id) {
+                Passing::Registers(s) => {
+                    sig.params.extend(crate::function::abi_params(&s));
+                    values.extend(self.operand_leaves(arg, param_id)?);
+                }
+                Passing::Memory => {
+                    sig.params.push(ir::AbiParam::new(ir::types::I64));
+                    let at = self.temp(types.table.layout(param_id).size);
+                    self.write(at, param_id, arg)?;
+                    values.push(self.address(at));
+                }
+            }
+        }
+        let out_ids: Vec<TypeId> = param_tys.iter().filter(|&&(_, is_var)| is_var).map(|&(id, _)| id).collect();
+        let area = if out_ids.is_empty() {
+            None
+        } else {
+            sig.params.push(ir::AbiParam::new(ir::types::I64));
+            let (places, total) = self.out_layout(&out_ids);
+            let at = self.temp(total);
+            values.push(self.address(at));
+            Some((at, places))
+        };
+        if let Passing::Registers(scalars) = passing(&types.table, ret) {
+            for scalar in scalars {
+                sig.returns.push(ir::AbiParam::new(crate::function::clif_type(scalar)));
+            }
+        }
+
+        let sig_ref = self.b.import_signature(sig);
+        let call = self.b.ins().call_indirect(sig_ref, fn_ptr, &values);
+        let results = self.b.inst_results(call).to_vec();
+        if let Some(dest) = inst.dest {
+            match result_at {
+                Some(at) => self.read_into(Some(dest), at, ret)?,
+                None => self.store_leaves(dest, ret, &results)?,
+            }
+        }
+        if let Some((at, places)) = area {
+            for (&out, &(offset, id)) in outs.iter().zip(&places) {
+                self.read_into(Some(out), at.at(offset), id)?;
+            }
+        }
+        Ok(())
+    }
 }

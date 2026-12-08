@@ -7,9 +7,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use mote_abi::{is_finalized, FaultKind, Header, Region, TypeId, TypeTable, FLAG_FINALIZE, FLAG_LARGE, LENGTH_OFFSET};
 
 use crate::blocks::{BlockId, Pool, BLOCK_SIZE, CHUNK_BLOCKS, LINE_SIZE};
+#[cfg(any(test, feature = "testing"))]
 use crate::mark::{self, Checker, Cycle, LargeMarks, Roots};
+#[cfg(not(any(test, feature = "testing")))]
+use crate::mark::{self, Cycle, LargeMarks, Roots};
 use crate::object::{read_word, Object};
-use crate::stats::{Census, Stats};
+#[cfg(test)]
+use crate::stats::Census;
+use crate::stats::Stats;
 use crate::sys::{self, PAGE_SIZE};
 
 /// Largest object, in bytes, that lives in a block; a larger one gets a mapping of its own.
@@ -25,14 +30,24 @@ pub struct Config {
     /// Empty blocks kept warm; the rest are given back to the system.
     pub retain: usize,
     /// Collect before every allocation made through `alloc_collecting`.
+    #[cfg(any(test, feature = "testing"))]
     pub torture: bool,
     /// Check after each collection that every reachable object is marked and no reference dangles.
+    #[cfg(any(test, feature = "testing"))]
     pub verify: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { limit: 1 << 30, trigger: 8 << 20, retain: 16, torture: false, verify: false }
+        Self {
+            limit: 1 << 30,
+            trigger: 8 << 20,
+            retain: 16,
+            #[cfg(any(test, feature = "testing"))]
+            torture: false,
+            #[cfg(any(test, feature = "testing"))]
+            verify: false,
+        }
     }
 }
 
@@ -354,7 +369,11 @@ impl Heap {
 
     /// Like `alloc`, but collects when a collection is wanted or the heap is full, and retries; `region` is empty after a collection.
     pub fn alloc_collecting(&self, region: &mut Region, roots: &mut dyn Roots, ty: TypeId, count: u64) -> Result<Object, OutOfMemory> {
-        if self.config.torture || self.wants_collection() {
+        #[cfg(any(test, feature = "testing"))]
+        let torture = self.config.torture;
+        #[cfg(not(any(test, feature = "testing")))]
+        let torture = false;
+        if torture || self.wants_collection() {
             self.collect(roots);
             *region = Region { cursor: 0, limit: 0 };
         }
@@ -418,6 +437,7 @@ impl Heap {
             marked_bytes: cycle.bytes.load(Ordering::Relaxed),
             ..Collection::default()
         };
+        #[cfg(any(test, feature = "testing"))]
         if self.config.verify {
             found.problems = self.check(inner, &large, roots);
             inner.stats.problems += found.problems.len();
@@ -442,6 +462,7 @@ impl Heap {
         found
     }
 
+    #[cfg(any(test, feature = "testing"))]
     fn check(&self, inner: &Inner, large: &LargeMarks, roots: &mut dyn Roots) -> Vec<String> {
         let in_use = inner.info.iter().map(|info| info.state != BlockState::Free).collect();
         let checker = Checker::new(in_use);
@@ -453,6 +474,7 @@ impl Heap {
     }
 
     /// Checks the marks of the last collection against the roots: every reachable object is marked, on marked lines, and no reference dangles.
+    #[cfg(any(test, feature = "testing"))]
     pub fn verify(&self, roots: &mut dyn Roots) -> Vec<String> {
         let inner = self.lock();
         let large = LargeMarks::all_marked(inner.large.iter().map(|large| large.address));
@@ -512,6 +534,7 @@ impl Heap {
     }
 
     /// The blocks by state.
+    #[cfg(test)]
     pub fn census(&self) -> Census {
         let inner = self.lock();
         let mut census = Census { large: inner.large.len(), ..Census::default() };

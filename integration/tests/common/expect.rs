@@ -4,9 +4,9 @@ use std::path::Path;
 
 use mote::{Ended, MainRun, TestRun, Verdict};
 
-/// Whether `MOTE_BLESS=1` asks for the files to be rewritten.
+/// Whether `MOTE_UPDATE_SNAPSHOTS=1` asks for the files to be rewritten.
 pub fn recording() -> bool {
-    std::env::var("MOTE_BLESS").is_ok_and(|value| value == "1")
+    std::env::var("MOTE_UPDATE_SNAPSHOTS").is_ok_and(|value| value == "1")
 }
 
 /// The output as lines that start with `|`; a missing last newline is marked.
@@ -105,5 +105,5 @@ pub fn check(path: &Path, text: &str, record: bool) -> Option<String> {
         println!("recorded {name}\n{shown}");
         return None;
     }
-    Some(format!("{name} differs from the run (MOTE_BLESS=1 records it):\n{shown}"))
+    Some(format!("{name} differs from the run (MOTE_UPDATE_SNAPSHOTS=1 records it):\n{shown}"))
 }

@@ -1,0 +1,5 @@
+[package]
+name = "mote_lsp"
+version = "0.2.2"
+mote = "0.2.2"
+description = "Mote Language Server Protocol (LSP) server backed by mote-analyzer."

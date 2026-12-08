@@ -16,6 +16,7 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2
 sha2 = "0.11.1"
 # zip's deflate-flate2 needs a flate2 backend, which flate2's default features pick.
 flate2 = "1.1.10"
+tar = { version = "0.4.46", default-features = false }
 
 [dev-dependencies]
 mote-semantics = { workspace = true, features = ["testing"] }

@@ -1,0 +1,67 @@
+import { assert } from std.test
+import { Scratch } from std.mem
+import std.bytes.Bytes
+import std.collections.{ Map, Set }
+
+test "scratch alloc alignment mark reset clear and chained growth" {
+    with s_guard = Scratch.new(64) {
+        var s = s_guard
+        assert(!s.is_closed())
+        assert(s.capacity() == 64)
+        var p0 = s.alloc<Int>(4)
+        p0[0] = 10
+        p0[3] = 40
+        let m = s.mark()
+        let p1 = s.alloc_zeroed<Int>(4)
+        assert(p1[0] == 0 && p1[3] == 0)
+        // Trigger chained slab growth; p0 in slab 0 remains valid.
+        var big = s.alloc<Int>(20)
+        big[19] = 99
+        assert(p0[0] == 10 && p0[3] == 40)
+        assert(s.used() > 64)
+        assert(s.capacity() > 64)
+
+        s.reset(m)
+        var p2 = s.alloc<Int>(2)
+        p2[0] = 77
+        assert(p0[0] == 10 && p2[0] == 77)
+
+        let cap_before = s.capacity()
+        s.clear()
+        assert(s.used() == 0)
+        assert(s.capacity() == cap_before)
+    }
+}
+
+test "list bytes map and set capacity reuse" {
+    var xs = List<Int>.with_capacity(16)
+    assert(xs.len() == 0 && xs.capacity() >= 16)
+    xs.push(1)
+    xs.push(2)
+    xs.reserve(32)
+    assert(xs.capacity() >= 34)
+    let cap = xs.capacity()
+    xs.clear()
+    assert(xs.len() == 0 && xs.capacity() == cap)
+
+    var bs = Bytes.with_capacity(16)
+    assert(bs.len() == 0 && bs.capacity() >= 16)
+    bs.push(65 as UInt8)
+    bs.reserve(32)
+    assert(bs.capacity() >= 33)
+
+    var m = Map<String, Int>.with_capacity(16)
+    m.set("a", 1)
+    m.set("b", 2)
+    m.clear()
+    assert(m.is_empty())
+    m.set("a", 10)
+    assert(m.get("a") == 10 && m.len() == 1)
+
+    var st = Set<Int>.with_capacity(16)
+    st.add(5)
+    st.clear()
+    assert(st.is_empty())
+    st.add(6)
+    assert(st.contains(6) && st.len() == 1)
+}

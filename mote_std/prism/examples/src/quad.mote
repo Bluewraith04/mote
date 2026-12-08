@@ -1,0 +1,76 @@
+// Offscreen textured quad example sampling an 8x8 checkerboard texture.
+
+import { Color, RenderSpec, TEX_BINDING, TEX_COPY_DST, Vec2f, device } from prism
+import { write_ppm } from .ppm
+
+struct QuadVert {
+    pos: Vec2f
+    uv: Vec2f
+}
+
+const SHADER = "@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4<f32>(pos, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(tex, smp, in.uv);
+}"
+
+pub fn run(out_dir: String) -> Result<String, StdError> {
+    let verts: [QuadVert] = [
+        QuadVert { pos: Vec2f.new(-0.7, -0.7), uv: Vec2f.new(0.0, 1.0) },
+        QuadVert { pos: Vec2f.new( 0.7, -0.7), uv: Vec2f.new(1.0, 1.0) },
+        QuadVert { pos: Vec2f.new(-0.7,  0.7), uv: Vec2f.new(0.0, 0.0) },
+        QuadVert { pos: Vec2f.new( 0.7,  0.7), uv: Vec2f.new(1.0, 0.0) },
+    ]
+    let idx: [UInt16] = [0 as UInt16, 1 as UInt16, 2 as UInt16, 2 as UInt16, 1 as UInt16, 3 as UInt16]
+    var pixels: [UInt8] = [0; 8 * 8 * 4]
+    var y = 0
+    while y < 8 {
+        var x = 0
+        while x < 8 {
+            let off = (y * 8 + x) * 4
+            let dark = ((x + y) % 2) == 0
+            pixels[off] = if dark { 40 } else { 235 }
+            pixels[off + 1] = if dark { 60 } else { 210 }
+            pixels[off + 2] = if dark { 110 } else { 150 }
+            pixels[off + 3] = 255
+            x += 1
+        }
+        y += 1
+    }
+    let path = "${out_dir}/quad.ppm"
+    with dev = device()? {
+        let pipe = dev.render(RenderSpec.new(SHADER).vertex<QuadVert>())?
+        let tex = dev.texture(8, 8, TEX_BINDING | TEX_COPY_DST)?
+        tex.upload_rgba(pixels)?
+        let smp = dev.sampler_nearest()?
+        let b = pipe.bind()?
+        let job = b.texture(0, tex).sampler(1, smp).build()?
+        let vb = dev.vertex_buffer(verts)?
+        let ib = dev.index_buffer_u16(idx)?
+        let target = dev.render_target(256, 256)?
+        target.draw(Color.rgb(0.1, 0.1, 0.14), |var pass| {
+            pass.use_job(job)?
+            pass.vertices(vb)?
+            pass.indices_u16(ib)?
+            return pass.draw_indexed(6)
+        })?
+        let px = target.read_rgba()?
+        write_ppm(path, 256, 256, px)?
+    }
+    return Ok(path)
+}

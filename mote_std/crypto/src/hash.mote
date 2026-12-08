@@ -89,9 +89,9 @@ pub class Hasher: (Closeable) {
         return Digest { data: out, size: size }
     }
 
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         let handle = self.handle.swap(0)
-        if handle == 0 { return Err(Error.new(ErrorKind.Other, "hasher: already finished or closed")) }
+        if handle == 0 { return Ok(null) }
         crypto_hasher_free(handle)
         return Ok(null)
     }
@@ -117,9 +117,9 @@ pub fn hmac(algorithm: Algorithm, key: [UInt8], data: [UInt8]) -> Digest {
 }
 
 /// HKDF (RFC 5869) of `length` bytes from a secret; an empty salt is a zero salt. An `Err` when `length` is above 255 digests.
-pub fn hkdf(algorithm: Algorithm, secret: [UInt8], salt: [UInt8], info: [UInt8], length: Int) -> Result<[UInt8], Error> {
+pub fn hkdf(algorithm: Algorithm, secret: [UInt8], salt: [UInt8], info: [UInt8], length: Int) -> Result<[UInt8], StdError> {
     if length < 0 || length > 255 * algorithm.size() {
-        return Err(Error.new(ErrorKind.InvalidData, "crypto: hkdf length ${length} is above ${255 * algorithm.size()}"))
+        return Err(StdError.new(ErrorKind.InvalidData, "crypto: hkdf length ${length} is above ${255 * algorithm.size()}"))
     }
     var out: [UInt8] = [0; length]
     crypto_hkdf(algorithm.code(), salt, secret, info, length, out)

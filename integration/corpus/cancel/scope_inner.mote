@@ -1,6 +1,6 @@
 import { sleep } from std.task
 
-fn work() -> Result<Int, Error> {
+fn work() -> Result<Int, StdError> {
     let n = 0
     scope {
         spawn {

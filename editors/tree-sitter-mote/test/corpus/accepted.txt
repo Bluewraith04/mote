@@ -980,10 +980,10 @@ let a: (Int,) = x
     (identifier)))
 
 ================================================================================
-FunctionType: let f: Send (var Int, Int,) -> Int = g
+FunctionType: let f: Send fn(var Int, Int,) -> Int = g
 ================================================================================
 
-let f: Send (var Int, Int,) -> Int = g
+let f: Send fn(var Int, Int,) -> Int = g
 
 ---
 
@@ -1002,6 +1002,64 @@ let f: Send (var Int, Int,) -> Int = g
       (named_type
         (path
           (identifier))))
+    (identifier)))
+
+================================================================================
+FunctionType: let f: fn() = g let c: extern "C" fn(Int) -> Int = h
+================================================================================
+
+let f: fn() = g
+let c: extern "C" fn(Int) -> Int = h
+
+---
+
+(source_file
+  (binding
+    (binding_pattern
+      (identifier))
+    (function_type)
+    (identifier))
+  (binding
+    (binding_pattern
+      (identifier))
+    (function_type
+      (string_literal
+        (string_content))
+      (named_type
+        (path
+          (identifier)))
+      (named_type
+        (path
+          (identifier))))
+    (identifier)))
+
+================================================================================
+DynType: let e: (dyn Error)? = x let s: dyn (Show + Send) = y
+================================================================================
+
+let e: (dyn Error)? = x
+let s: dyn (Show + Send) = y
+
+---
+
+(source_file
+  (binding
+    (binding_pattern
+      (identifier))
+    (nullable_type
+      (parenthesized_type
+        (dyn_type
+          (path
+            (identifier)))))
+    (identifier))
+  (binding
+    (binding_pattern
+      (identifier))
+    (dyn_type
+      (path
+        (identifier))
+      (path
+        (identifier)))
     (identifier)))
 
 ================================================================================

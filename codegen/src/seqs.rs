@@ -148,13 +148,15 @@ impl Lowering<'_, '_, '_> {
         }
     }
 
-    /// The address and type of the element of an array or list at the index, after the bounds check.
-    pub(crate) fn sequence_element(&mut self, object: &Operand, index: &Operand, span: Span) -> Result<(Addr, TypeId), CompileError> {
+    /// The address and type of the element of an array or list at the index, after the bounds check when `checked` is true.
+    pub(crate) fn sequence_element(&mut self, object: &Operand, index: &Operand, span: Span, checked: bool) -> Result<(Addr, TypeId), CompileError> {
         let sequence = self.sequence(object)?;
         let element = sequence.element.ok_or_else(|| internal("an index into a string"))?;
         let at = self.index_value(index)?;
-        let outside = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, sequence.len);
-        self.fault_if(outside, FaultKind::IndexOutOfRange, span);
+        if checked {
+            let outside = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, sequence.len);
+            self.fault_if(outside, FaultKind::IndexOutOfRange, span);
+        }
         let by = self.b.ins().imul_imm(at, i64::from(sequence.stride));
         let address = self.b.ins().iadd(sequence.first, by);
         Ok((Addr { base: address, offset: 0 }, element))
@@ -282,11 +284,32 @@ impl Lowering<'_, '_, '_> {
                 self.set(inst.dest, Some(list));
                 Ok(())
             }
+            ("list_with_capacity", [cap]) => {
+                let id = self.reg_type(Self::dest_reg(inst)?);
+                let cap = self.index_value(cap)?;
+                let neg = self.b.ins().icmp_imm(IntCC::SignedLessThan, cap, 0);
+                self.fault_if(neg, FaultKind::IndexOutOfRange, inst.span);
+                let buffer = self.alloc_array(self.env.types.buffer(id), cap);
+                let list = self.alloc(id);
+                self.store_reference(buffer, Addr { base: list, offset: LIST_BUFFER_OFFSET as i32 });
+                let zero = self.b.ins().iconst(types::I64, 0);
+                self.store(zero, Addr { base: list, offset: LENGTH_OFFSET as i32 });
+                self.store(cap, Addr { base: list, offset: LIST_CAPACITY_OFFSET as i32 });
+                self.set(inst.dest, Some(list));
+                Ok(())
+            }
             ("list_len", [list]) => {
                 let len = self.length(list, &|| CompileError::internal("list_len of this value"))?;
                 self.set(inst.dest, Some(len));
                 Ok(())
             }
+            ("list_capacity", [list]) => {
+                let object = self.num_operand(list, Num::Ref)?;
+                let cap = self.load(types::I64, Addr { base: object, offset: LIST_CAPACITY_OFFSET as i32 });
+                self.set(inst.dest, Some(cap));
+                Ok(())
+            }
+            ("list_reserve", [list, extra]) => self.reserve(inst, list, extra, outs),
             ("list_push", [list, value]) => self.push(list, value, outs),
             _ => Err(CompileError::internal(format!("the intrinsic `{name}` with these arguments"))),
         }
@@ -325,6 +348,45 @@ impl Lowering<'_, '_, '_> {
         self.write(Addr { base: at, offset: ELEMENTS_OFFSET as i32 }, element, value)?;
         let longer = self.b.ins().iadd_imm(len, 1);
         self.store(longer, Addr { base: object, offset: LENGTH_OFFSET as i32 });
+        for &out in outs {
+            self.set(Some(out), Some(object));
+        }
+        Ok(())
+    }
+
+    fn reserve(&mut self, inst: &Inst, list: &Operand, extra: &Operand, outs: &[RegId]) -> Result<(), CompileError> {
+        let id = self.reg_type_of(list);
+        let Kind::List(element) = self.env.types.table.get(id).kind else { return Err(CompileError::internal("list_reserve of this value")) };
+        let stride = self.stride(element);
+        let buffer_id = self.env.types.buffer(id);
+        let object = self.num_operand(list, Num::Ref)?;
+        let extra = self.index_value(extra)?;
+        let neg = self.b.ins().icmp_imm(IntCC::SignedLessThan, extra, 0);
+        self.fault_if(neg, FaultKind::IndexOutOfRange, inst.span);
+        let len = self.load(types::I64, Addr { base: object, offset: LENGTH_OFFSET as i32 });
+        let capacity = self.load(types::I64, Addr { base: object, offset: LIST_CAPACITY_OFFSET as i32 });
+        let need = self.b.ins().iadd(len, extra);
+        let need_grow = self.b.ins().icmp(IntCC::UnsignedGreaterThan, need, capacity);
+        let grow = self.b.create_block();
+        let join = self.b.create_block();
+        self.b.ins().brif(need_grow, grow, &[], join, &[]);
+        self.b.switch_to_block(grow);
+        let empty = self.b.ins().icmp_imm(IntCC::Equal, capacity, 0);
+        let doubled = self.b.ins().ishl_imm(capacity, 1);
+        let first = self.b.ins().iconst(types::I64, FIRST_CAPACITY);
+        let base_cap = self.b.ins().select(empty, first, doubled);
+        let big = self.b.ins().icmp(IntCC::UnsignedGreaterThan, need, base_cap);
+        let grown = self.b.ins().select(big, need, base_cap);
+        let old = self.load(types::I64, Addr { base: object, offset: LIST_BUFFER_OFFSET as i32 });
+        let new = self.alloc_array(buffer_id, grown);
+        let to = self.b.ins().iadd_imm(new, i64::from(ELEMENTS_OFFSET));
+        let from = self.b.ins().iadd_imm(old, i64::from(ELEMENTS_OFFSET));
+        let bytes = self.b.ins().imul_imm(len, i64::from(stride));
+        self.copy_bytes(to, from, bytes);
+        self.store_reference(new, Addr { base: object, offset: LIST_BUFFER_OFFSET as i32 });
+        self.store(grown, Addr { base: object, offset: LIST_CAPACITY_OFFSET as i32 });
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
         for &out in outs {
             self.set(Some(out), Some(object));
         }

@@ -1,13 +1,16 @@
 // List, arrays, Map, Set, Range, Stream, Span, and MutSpan.
 
-import fault from std.option
-import Key from std.traits
-import Buffer from std.mem
-import { Kind, show } from std.reflect
+import std.option.{ fault }
+import std.traits.{ Key }
+import std.mem.{ Buffer }
+import std.reflect.{ Kind, show }
 
 extend<T> List<T> {
     pub fn new() -> List<T> { return @__list_new() }
+    pub fn with_capacity(capacity: Int) -> List<T> { return @__list_with_capacity(capacity) }
     pub fn len(self) -> Int { return @__list_len(self) }
+    pub fn capacity(self) -> Int { return @__list_capacity(self) }
+    pub fn reserve(var self, additional: Int) { @__list_reserve(self, additional) }
     pub fn is_empty(self) -> Bool { return @__list_len(self) == 0 }
     pub fn push(var self, value: T) { @__list_push(self, value) }
     pub fn pop(var self) -> T? { return @__list_pop(self) }
@@ -116,6 +119,11 @@ pub class Map<K: Key, V> {
     var count: Int
 
     pub fn new() -> Map<K, V> { return Map<K, V> { held_keys: [], held_values: [], hashes: [], slots: [-1; 8], count: 0 } }
+    pub fn with_capacity(capacity: Int) -> Map<K, V> {
+        var size = 8
+        while size * 3 < (capacity + 1) * 4 { size *= 2 }
+        return Map<K, V> { held_keys: List<K>.with_capacity(capacity), held_values: List<V>.with_capacity(capacity), hashes: List<Int>.with_capacity(capacity), slots: [-1; size], count: 0 }
+    }
     pub fn len(self) -> Int { return self.count }
     pub fn is_empty(self) -> Bool { return self.count == 0 }
 
@@ -141,9 +149,9 @@ pub class Map<K: Key, V> {
     fn rebuild(var self) {
         var size = 8
         while size * 3 < (self.count + 1) * 8 { size *= 2 }
-        var keys: List<K> = []
-        var values: List<V> = []
-        var hashes: List<Int> = []
+        var keys = List<K>.with_capacity(self.count)
+        var values = List<V>.with_capacity(self.count)
+        var hashes = List<Int>.with_capacity(self.count)
         for entry in 0..self.held_keys.len() {
             if self.hashes[entry] == -1 { continue }
             keys.push(self.held_keys[entry])
@@ -161,6 +169,12 @@ pub class Map<K: Key, V> {
         let entry = self.find(key, @__hash_of(key))
         if entry == -1 { return fault("missing key") }
         return self.held_values[entry]
+    }
+
+    pub fn get_opt(self, key: K) -> V? {
+        let entry = self.find(key, @__hash_of(key))
+        if entry == -1 { return None }
+        return Some(self.held_values[entry])
     }
 
     pub fn get_or(self, key: K, fallback: V) -> V {
@@ -191,18 +205,25 @@ pub class Map<K: Key, V> {
         if entry == -1 { return }
         self.hashes[entry] = -1
         self.count -= 1
+        if self.count == 0 {
+            self.clear()
+            return
+        }
+        if self.held_keys.len() > 8 && self.count * 2 <= self.held_keys.len() {
+            self.rebuild()
+        }
     }
 
     pub fn clear(var self) {
-        self.held_keys = []
-        self.held_values = []
-        self.hashes = []
-        self.slots = [-1; 8]
+        self.held_keys.clear()
+        self.held_values.clear()
+        self.hashes.clear()
+        self.slots.fill(-1)
         self.count = 0
     }
 
     pub fn keys(self) -> List<K> {
-        var result: List<K> = []
+        var result = List<K>.with_capacity(self.count)
         for entry in 0..self.held_keys.len() {
             if self.hashes[entry] != -1 { result.push(self.held_keys[entry]) }
         }
@@ -210,7 +231,7 @@ pub class Map<K: Key, V> {
     }
 
     pub fn values(self) -> List<V> {
-        var result: List<V> = []
+        var result = List<V>.with_capacity(self.count)
         for entry in 0..self.held_keys.len() {
             if self.hashes[entry] != -1 { result.push(self.held_values[entry]) }
         }
@@ -218,7 +239,7 @@ pub class Map<K: Key, V> {
     }
 
     pub fn items(self) -> List<(K, V)> {
-        var result: List<(K, V)> = []
+        var result = List<(K, V)>.with_capacity(self.count)
         for entry in 0..self.held_keys.len() {
             if self.hashes[entry] != -1 { result.push((self.held_keys[entry], self.held_values[entry])) }
         }
@@ -253,6 +274,7 @@ pub class Set<T: Key> {
     var members: Map<T, Null>
 
     pub fn new() -> Set<T> { return Set<T> { members: Map<T, Null>() } }
+    pub fn with_capacity(capacity: Int) -> Set<T> { return Set<T> { members: Map<T, Null>.with_capacity(capacity) } }
     pub fn len(self) -> Int { return self.members.len() }
     pub fn is_empty(self) -> Bool { return self.members.is_empty() }
     pub fn clear(var self) { self.members.clear() }
@@ -305,13 +327,13 @@ pub fn merge<K: Key, V>(a: Map<K, V>, b: Map<K, V>) -> Map<K, V> {
     return result
 }
 
-pub fn map_values<K: Key, V, U>(m: Map<K, V>, change: (V) -> U) -> Map<K, U> {
+pub fn map_values<K: Key, V, U>(m: Map<K, V>, change: fn(V) -> U) -> Map<K, U> {
     var result: Map<K, U> = Map<K, U>()
     for (key, value) in m.items() { result.set(key, change(value)) }
     return result
 }
 
-pub fn filter_keys<K: Key, V>(m: Map<K, V>, keep: (K) -> Bool) -> Map<K, V> {
+pub fn filter_keys<K: Key, V>(m: Map<K, V>, keep: fn(K) -> Bool) -> Map<K, V> {
     var result: Map<K, V> = Map<K, V>()
     for (key, value) in m.items() {
         if keep(key) { result.set(key, value) }
@@ -599,7 +621,7 @@ pub class Span<T> {
         return hits
     }
 
-    pub fn fold<Acc>(self, init: Acc, f: (Acc, T) -> Acc) -> Acc {
+    pub fn fold<Acc>(self, init: Acc, f: fn(Acc, T) -> Acc) -> Acc {
         var acc = init
         var i = 0
         while i < self.length {
@@ -609,7 +631,7 @@ pub class Span<T> {
         return acc
     }
 
-    pub fn reduce(self, f: (T, T) -> T) -> T? {
+    pub fn reduce(self, f: fn(T, T) -> T) -> T? {
         if self.length == 0 { return None }
         var acc = self.get(0)
         var i = 1
@@ -705,7 +727,7 @@ pub class Span<T> {
     }
 
     pub fn to_list(self) -> List<T> {
-        var out: List<T> = []
+        var out = List<T>.with_capacity(self.length)
         var i = 0
         while i < self.length {
             @__list_push(out, self.get(i))
@@ -758,10 +780,31 @@ pub class MutSpan<T> {
     pub fn is_empty(self) -> Bool { return self.length == 0 }
     pub fn stride(self) -> Int { return self.step_size }
 
-    pub fn get(self, index: Int) -> T { return self.as_span().get(index) }
-    pub fn get_or(self, index: Int, fallback: T) -> T { return self.as_span().get_or(index, fallback) }
-    pub fn first(self) -> T? { return self.as_span().first() }
-    pub fn last(self) -> T? { return self.as_span().last() }
+    pub fn get(self, index: Int) -> T {
+        let raw = view_raw_index(self.offset, self.length, self.step_size, index, mut_backing_len(self.backing))
+        return match self.backing {
+            MutSpanBacking.Arr(xs) => @__array_get(xs, raw)
+            MutSpanBacking.Lst(xs) => @__list_get(xs, raw)
+            MutSpanBacking.Buf(b) => view_read_buf<T>(b, raw)
+        }
+    }
+    pub fn get_or(self, index: Int, fallback: T) -> T {
+        if index < 0 || index >= self.length { return fallback }
+        let raw = self.offset + index * self.step_size
+        return match self.backing {
+            MutSpanBacking.Arr(xs) => @__array_get(xs, raw)
+            MutSpanBacking.Lst(xs) => @__list_get(xs, raw)
+            MutSpanBacking.Buf(b) => view_read_buf<T>(b, raw)
+        }
+    }
+    pub fn first(self) -> T? {
+        if self.length == 0 { return None }
+        return Some(self.get(0))
+    }
+    pub fn last(self) -> T? {
+        if self.length == 0 { return None }
+        return Some(self.get(self.length - 1))
+    }
     pub fn __getitem__(self, index: Int) -> T { return self.get(index) }
 
     pub fn set(var self, index: Int, value: T) {
@@ -866,8 +909,8 @@ pub class MutSpan<T> {
     pub fn contains(self, value: T) -> Bool { return self.as_span().contains(value) }
     pub fn index_of(self, value: T) -> Int? { return self.as_span().index_of(value) }
     pub fn count(self, value: T) -> Int { return self.as_span().count(value) }
-    pub fn fold<Acc>(self, init: Acc, f: (Acc, T) -> Acc) -> Acc { return self.as_span().fold(init, f) }
-    pub fn reduce(self, f: (T, T) -> T) -> T? { return self.as_span().reduce(f) }
+    pub fn fold<Acc>(self, init: Acc, f: fn(Acc, T) -> Acc) -> Acc { return self.as_span().fold(init, f) }
+    pub fn reduce(self, f: fn(T, T) -> T) -> T? { return self.as_span().reduce(f) }
     pub fn sum(self) -> T { return self.as_span().sum() }
     pub fn mean(self) -> Float { return self.as_span().mean() }
     pub fn min(self) -> T? { return self.as_span().min() }

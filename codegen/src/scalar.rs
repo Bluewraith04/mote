@@ -12,6 +12,8 @@ pub(crate) enum Num {
     F64,
     /// A reference to an object, or null.
     Ref,
+    /// A 128-bit SIMD vector register.
+    V128,
 }
 
 impl Num {
@@ -23,6 +25,7 @@ impl Num {
             Num::Int { .. } | Num::Ref => types::I64,
             Num::F32 => types::F32,
             Num::F64 => types::F64,
+            Num::V128 => types::I8X16,
         }
     }
 
@@ -36,6 +39,7 @@ impl Num {
             Scalar::F32 => Num::F32,
             Scalar::F64 => Num::F64,
             Scalar::Ref => Num::Ref,
+            Scalar::V128 => Num::V128,
         }
     }
 }

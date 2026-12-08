@@ -267,7 +267,7 @@ impl<'a> Check<'a> {
                 TyKind::Union(parts) => parts.iter().all(|&each| self.contains(whole, each)),
                 _ => members.iter().any(|&member| self.contains(member, part)),
             },
-            TyKind::Any => true,
+            TyKind::Any | TyKind::TraitObj { .. } => true,
             _ => false,
         }
     }
@@ -318,7 +318,7 @@ impl<'a> Check<'a> {
             Op::Cast(a) => self.cast(a, ty),
             Op::Show(a) => {
                 let ok = match a {
-                    Operand::Reg(_) => self.operand_ty(a).is_none_or(|found| matches!(self.kind(found), TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool | TyKind::String | TyKind::Tuple(_) | TyKind::Union(_) | TyKind::Any | TyKind::Array(_) | TyKind::FixedArray(..) | TyKind::Function(_) | TyKind::Error)),
+                    Operand::Reg(_) => self.operand_ty(a).is_none_or(|found| matches!(self.kind(found), TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool | TyKind::String | TyKind::Tuple(_) | TyKind::Union(_) | TyKind::Any | TyKind::TraitObj { .. } | TyKind::Array(_) | TyKind::FixedArray(..) | TyKind::Function(_) | TyKind::Error)),
                     Operand::Const(_) => true,
                 };
                 if !ok || !self.same(ty, TyId::STRING) {
@@ -423,7 +423,7 @@ impl<'a> Check<'a> {
                     }
                 }
             }
-            Op::Index { object, index } => {
+            Op::Index { object, index, .. } => {
                 if let Some(found) = self.operand_ty(object) {
                     match self.elements(found) {
                         Some(element) => {
@@ -435,7 +435,7 @@ impl<'a> Check<'a> {
                     }
                 }
             }
-            Op::SetIndex { object, index, value } => {
+            Op::SetIndex { object, index, value, .. } => {
                 if let Some(found) = self.operand_ty(object) {
                     match self.elements(found) {
                         Some(element) => {
@@ -756,6 +756,7 @@ impl<'a> Check<'a> {
                 _ => false,
             }),
             Conversion::ToView => from.is_none_or(|found| mote_semantics::plan(self.program, found, ty).is_some()),
+            Conversion::ToTraitObj => matches!(self.kind(ty), TyKind::TraitObj { .. } | TyKind::Error),
         };
         if !ok {
             self.problem(format!("{} does not turn {} into {}", conversion_name(conversion), self.show(operand), self.name(ty)));
@@ -819,7 +820,7 @@ impl<'a> Check<'a> {
             self.problem(format!("tests for the unresolved type {}", self.name(target)));
         }
         if let Some(found) = self.operand_ty(operand)
-            && !matches!(self.kind(found), TyKind::Union(_) | TyKind::Any | TyKind::Error)
+            && !matches!(self.kind(found), TyKind::Union(_) | TyKind::Any | TyKind::TraitObj { .. } | TyKind::Error)
         {
             self.problem(format!("{} is not a union", self.show(operand)));
         }
@@ -878,6 +879,19 @@ impl<'a> Check<'a> {
                     None => self.problem(format!("`{text}` is not an intrinsic")),
                 }
             }
+            Callee::TraitObjMethod { trait_def, method, .. } => {
+                let Some(recv) = args.first() else {
+                    self.problem("dyn method call missing receiver".to_string());
+                    return;
+                };
+                if let Some(found) = self.operand_ty(recv)
+                    && !matches!(self.kind(found), TyKind::TraitObj { trait_def: td, .. } if td == trait_def)
+                    && !self.is_error(found)
+                {
+                    self.problem(format!("{} is not dyn {}", self.show(recv), self.interner.resolve(self.program.defs[*trait_def].name)));
+                }
+                let _ = (method, outs, dest);
+            }
             Callee::Native(def) => {
                 let program = self.program;
                 let Some(function_def) = program.defs[*def].function() else {
@@ -925,6 +939,9 @@ impl<'a> Check<'a> {
             }
             return;
         };
+        if signature.extern_c && !captures.is_empty() {
+            self.problem(format!("an extern \"C\" fn callback f{} cannot have captures", func.index()));
+        }
         if signature.params.len() != target.params.len() {
             self.problem(format!("f{} takes {} arguments, {} wants {}", func.index(), target.params.len(), self.name(ty), signature.params.len()));
             return;

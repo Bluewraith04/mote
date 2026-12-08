@@ -78,11 +78,31 @@ pub enum Entry {
     ScopeEndError,
     /// Runs a native thunk on a helper thread with its argument block and parks the calling task until it returns.
     NativeBlocking,
+    /// Spawns an explicit OS thread over a closure and returns its handle.
+    ThreadSpawn,
+    /// Waits until an OS thread has ended and returns its state.
+    ThreadJoin,
+    /// Returns 1 when an OS thread has ended and 0 when not.
+    ThreadReady,
+    /// Returns the text of the `Err` that `join` gives for an OS thread that faulted.
+    ThreadMessage,
+    /// Yields the calling OS thread to the OS scheduler.
+    ThreadYield,
+    /// Returns the unique OS thread identifier of the calling thread.
+    ThreadCurrentId,
+    /// Returns 1 when called on the process's OS main thread and 0 otherwise.
+    ThreadIsMain,
+    /// Returns the number of hardware threads available to the process.
+    ThreadAvailableParallelism,
+    /// Sets the worker count of the lazy background scheduler pool before it starts; returns 1 if applied, 0 if already started.
+    TaskSetWorkers,
+    /// Returns the active `TaskContext*` for the calling Mote thread, or aborts if called from a foreign thread.
+    CurrentContext,
 }
 
 impl Entry {
     /// New entries go at the end.
-    pub const ALL: [Entry; 37] = [
+    pub const ALL: [Entry; 47] = [
         Entry::Fault,
         Entry::Alloc,
         Entry::AllocArray,
@@ -120,6 +140,16 @@ impl Entry {
         Entry::Undefer,
         Entry::ScopeEndError,
         Entry::NativeBlocking,
+        Entry::ThreadSpawn,
+        Entry::ThreadJoin,
+        Entry::ThreadReady,
+        Entry::ThreadMessage,
+        Entry::ThreadYield,
+        Entry::ThreadCurrentId,
+        Entry::ThreadIsMain,
+        Entry::ThreadAvailableParallelism,
+        Entry::TaskSetWorkers,
+        Entry::CurrentContext,
     ];
 
     pub fn name(self) -> &'static str {
@@ -161,22 +191,48 @@ impl Entry {
             Entry::Undefer => "mote_undefer",
             Entry::ScopeEndError => "mote_scope_end_error",
             Entry::NativeBlocking => "mote_native_blocking",
+            Entry::ThreadSpawn => "mote_thread_spawn",
+            Entry::ThreadJoin => "mote_thread_join",
+            Entry::ThreadReady => "mote_thread_ready",
+            Entry::ThreadMessage => "mote_thread_message",
+            Entry::ThreadYield => "mote_thread_yield",
+            Entry::ThreadCurrentId => "mote_thread_current_id",
+            Entry::ThreadIsMain => "mote_thread_is_main",
+            Entry::ThreadAvailableParallelism => "mote_thread_available_parallelism",
+            Entry::TaskSetWorkers => "mote_task_set_workers",
+            Entry::CurrentContext => "mote_current_context",
         }
     }
 
-    /// The machine parameters, the task context first.
+    /// The machine parameters, the task context first (except `CurrentContext`).
     pub fn params(self) -> &'static [Scalar] {
         match self {
-            Entry::Poll | Entry::ScopeBegin | Entry::Undefer => &[CONTEXT],
+            Entry::CurrentContext => &[],
+            Entry::Poll
+            | Entry::ScopeBegin
+            | Entry::Undefer
+            | Entry::ThreadYield
+            | Entry::ThreadCurrentId
+            | Entry::ThreadIsMain
+            | Entry::ThreadAvailableParallelism => &[CONTEXT],
             Entry::Defer => &[CONTEXT, Scalar::Ref, Scalar::I64],
             Entry::Fault | Entry::Alloc | Entry::MutexNew | Entry::OnceNew => &[CONTEXT, Scalar::I32],
             Entry::AllocArray => &[CONTEXT, Scalar::I32, Scalar::I64],
-            Entry::FaultMessage | Entry::TaskAwait | Entry::TaskCancel | Entry::TaskReady | Entry::TaskMessage | Entry::OnceBegin | Entry::PortRef => &[CONTEXT, Scalar::Ref],
+            Entry::FaultMessage
+            | Entry::TaskAwait
+            | Entry::TaskCancel
+            | Entry::TaskReady
+            | Entry::TaskMessage
+            | Entry::OnceBegin
+            | Entry::PortRef
+            | Entry::ThreadJoin
+            | Entry::ThreadReady
+            | Entry::ThreadMessage => &[CONTEXT, Scalar::Ref],
             Entry::PortNew => &[CONTEXT, Scalar::Ref, Scalar::I32, Scalar::I64],
             Entry::MutexTake | Entry::MutexPut | Entry::OnceFinish | Entry::OnceValue => &[CONTEXT, Scalar::Ref, Scalar::I64],
             Entry::NativeBlocking => &[CONTEXT, Scalar::I64, Scalar::I64, Scalar::I64],
-            Entry::TaskSpawn => &[CONTEXT, Scalar::I32, Scalar::I64, Scalar::Ref, Scalar::I64],
-            Entry::ScopeEnd | Entry::Sleep | Entry::ScopeEndError => &[CONTEXT, Scalar::I64],
+            Entry::TaskSpawn | Entry::ThreadSpawn => &[CONTEXT, Scalar::I32, Scalar::I64, Scalar::Ref, Scalar::I64],
+            Entry::ScopeEnd | Entry::Sleep | Entry::ScopeEndError | Entry::TaskSetWorkers => &[CONTEXT, Scalar::I64],
             Entry::TaskAwaitTimeout => &[CONTEXT, Scalar::Ref, Scalar::I64],
             Entry::ChannelNew => &[CONTEXT, Scalar::I32, Scalar::I64],
             Entry::ChannelEnd => &[CONTEXT, Scalar::Ref, Scalar::I32],
@@ -188,9 +244,38 @@ impl Entry {
     pub fn results(self) -> &'static [Scalar] {
         match self {
             Entry::Fault | Entry::FaultMessage | Entry::Poll | Entry::TaskCancel | Entry::ScopeEnd | Entry::SenderClose | Entry::ReceiverClose | Entry::Defer | Entry::Undefer => &[],
-            Entry::MutexTake | Entry::MutexPut | Entry::OnceFinish | Entry::OnceValue | Entry::Sleep | Entry::NativeBlocking => &[],
-            Entry::Alloc | Entry::AllocArray | Entry::TaskSpawn | Entry::TaskMessage | Entry::ChannelNew | Entry::ChannelEnd | Entry::SenderClone | Entry::ReceiverClone | Entry::MutexNew | Entry::OnceNew | Entry::PortNew | Entry::ScopeEndError => &[Scalar::Ref],
-            Entry::TaskAwait | Entry::TaskReady | Entry::ScopeBegin | Entry::ChannelSend | Entry::ChannelRecv | Entry::ReceiverClosed | Entry::OnceBegin | Entry::TaskAwaitTimeout | Entry::ChannelRecvTimeout | Entry::PortRef => &[Scalar::I64],
+            Entry::MutexTake | Entry::MutexPut | Entry::OnceFinish | Entry::OnceValue | Entry::Sleep | Entry::NativeBlocking | Entry::ThreadYield => &[],
+            Entry::Alloc
+            | Entry::AllocArray
+            | Entry::TaskSpawn
+            | Entry::TaskMessage
+            | Entry::ChannelNew
+            | Entry::ChannelEnd
+            | Entry::SenderClone
+            | Entry::ReceiverClone
+            | Entry::MutexNew
+            | Entry::OnceNew
+            | Entry::PortNew
+            | Entry::ScopeEndError
+            | Entry::ThreadSpawn
+            | Entry::ThreadMessage => &[Scalar::Ref],
+            Entry::TaskAwait
+            | Entry::TaskReady
+            | Entry::ScopeBegin
+            | Entry::ChannelSend
+            | Entry::ChannelRecv
+            | Entry::ReceiverClosed
+            | Entry::OnceBegin
+            | Entry::TaskAwaitTimeout
+            | Entry::ChannelRecvTimeout
+            | Entry::PortRef
+            | Entry::ThreadJoin
+            | Entry::ThreadReady
+            | Entry::ThreadCurrentId
+            | Entry::ThreadIsMain
+            | Entry::ThreadAvailableParallelism
+            | Entry::TaskSetWorkers
+            | Entry::CurrentContext => &[Scalar::I64],
         }
     }
 
@@ -220,7 +305,7 @@ mod tests {
 
     #[test]
     fn every_entry_takes_the_context_first() {
-        assert!(Entry::ALL.iter().all(|entry| entry.params()[0] == CONTEXT));
+        assert!(Entry::ALL.iter().all(|entry| *entry == Entry::CurrentContext || entry.params().first() == Some(&CONTEXT)));
     }
 
     #[test]

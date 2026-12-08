@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{quick, run};
-use crate::{current, now, park_timeout, sleep, spawn, yield_now, Config, Scheduler, TaskState, Wake};
+use crate::{current, park_timeout, sleep, spawn, yield_now, Scheduler, TaskState, Wake};
 
 const MS: u64 = 1_000_000;
 
@@ -67,54 +67,6 @@ fn timers_a_timed_park_cancels_its_timer_when_woken_early() {
         })
         .unwrap();
     assert_eq!(scheduler.stats().timers_fired, 0);
-}
-
-#[test]
-fn timers_a_virtual_clock_makes_an_hour_pass_at_once() {
-    let scheduler = Scheduler::new(Config::seeded(1)).unwrap();
-    let start = Instant::now();
-    let slept = scheduler
-        .run(|| {
-            let before = now();
-            sleep(3600 * 1_000_000_000);
-            now() - before
-        })
-        .unwrap();
-    assert!(start.elapsed() < Duration::from_secs(5));
-    assert!((3600 * 1_000_000_000..3600 * 1_000_000_000 + MS).contains(&slept), "{slept}");
-    assert_eq!(scheduler.now(), slept);
-}
-
-#[test]
-fn timers_a_virtual_clock_does_not_move_while_tasks_can_run() {
-    let reads = run(Config::seeded(2), || {
-        let first = now();
-        for _ in 0..100 {
-            yield_now();
-        }
-        (first, now())
-    });
-    assert_eq!(reads, (0, 0));
-}
-
-#[test]
-fn timers_virtual_sleepers_wake_in_order_at_their_times() {
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let shared = log.clone();
-    run(Config::seeded(3), move || {
-        let tasks: Vec<_> = [300u64, 100, 200]
-            .into_iter()
-            .map(|ms| {
-                let log = shared.clone();
-                spawn(move || {
-                    sleep(ms * MS);
-                    log.lock().unwrap().push((ms, now() / MS));
-                })
-            })
-            .collect();
-        tasks.iter().for_each(|task| task.join().unwrap());
-    });
-    assert_eq!(*log.lock().unwrap(), [(100, 100), (200, 200), (300, 300)]);
 }
 
 #[test]

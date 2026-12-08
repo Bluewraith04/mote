@@ -230,6 +230,7 @@ impl Dump<'_> {
                     }
                     Callee::Value(value) => format!("({})", self.expr(*value)),
                     Callee::TraitMethod { method, self_ty, .. } => format!("{}@{}", self.name(self.run.program.defs[*method].name), self.run.program.render(*self_ty, &self.run.interner)),
+                    Callee::TraitObjMethod { method, .. } => format!("dyn.{}", self.name(self.run.program.defs[*method].name)),
                     Callee::Builtin { name, .. } => format!("@{}", self.name(*name)),
                 };
                 format!("(call {callee} {})", self.list(args)).replace(" )", ")")
@@ -252,6 +253,7 @@ impl Dump<'_> {
                     Conversion::Narrow => "narrow",
                     Conversion::Adapt => "adapt",
                     Conversion::ToView => "to-view",
+                    Conversion::ToTraitObj => "to-trait-obj",
                 };
                 format!("({name} {})", self.expr(*inner))
             }
@@ -379,10 +381,10 @@ fn equality_takes_the_same_type_or_an_optional_of_it() {
         dump(&run, "f"),
         "(let x (eq o null)); (let y (eq o (to-optional 1:Int))); (let z (eq (to-optional 1:Int) o)); (let w (eq a 2:Int)); (let v (noteq s \"q\"))"
     );
-    let bad = main("fn f(a: Int, s: String, g: (Int) -> Int) {\n let x = a == null\n let y = s == 1\n let z = g == g\n let w = a == 1.5\n}");
+    let bad = main("fn f(a: Int, s: String, g: fn(Int) -> Int) {\n let x = a == null\n let y = s == 1\n let z = g == g\n let w = a == 1.5\n}");
     assert_eq!(
         bad.errors,
-        ["`==` cannot compare Int with Null", "`==` cannot compare String with Int", "`==` does not work on (Int) -> Int", "`==` cannot compare Int with Float"]
+        ["`==` cannot compare Int with Null", "`==` cannot compare String with Int", "`==` does not work on fn(Int) -> Int", "`==` cannot compare Int with Float"]
     );
 }
 
@@ -441,7 +443,7 @@ fn bad_calls_are_reported() {
 
 #[test]
 fn a_function_value_is_called_through_its_type() {
-    let run = main("fn add(a: Int, b: Int) -> Int { return a + b }\nfn f(g: (Int, Int) -> Int) {\n let h = add\n let x = h(1, 2)\n let y = g(3, 4)\n g(1)\n}");
+    let run = main("fn add(a: Int, b: Int) -> Int { return a + b }\nfn f(g: fn(Int, Int) -> Int) {\n let h = add\n let x = h(1, 2)\n let y = g(3, 4)\n g(1)\n}");
     assert_eq!(run.errors, ["expected 2 arguments, found 1"]);
     assert_eq!(dump(&run, "f"), "(let h fn:add); (let x (call (h) 1:Int 2:Int)); (let y (call (g) 3:Int 4:Int)); <error>");
 }
@@ -536,7 +538,7 @@ fn interpolation_joins_text_and_shows_scalars() {
 
 #[test]
 fn tuples_unions_and_functions_write_themselves() {
-    let run = with_collections("class Opaque {}\nfn f(t: (Int, String), u: Int | String, g: (Int) -> Int, xs: [Int], fx: [Float; 3]) -> String {\n let a = t.to_string()\n let b = u.to_string()\n let c = g.to_string()\n let d = xs.to_string()\n let e = fx.to_string()\n return \"${t} ${u} ${g} ${xs} ${fx}\"\n}\nfn bad(t: (Int, Opaque), l: List<Int>, oa: [Opaque], ofx: [Opaque; 2]) -> String {\n let a = t.to_string()\n return \"${t}${l}${oa}${ofx}\"\n}");
+    let run = with_collections("class Opaque {}\nfn f(t: (Int, String), u: Int | String, g: fn(Int) -> Int, xs: [Int], fx: [Float; 3]) -> String {\n let a = t.to_string()\n let b = u.to_string()\n let c = g.to_string()\n let d = xs.to_string()\n let e = fx.to_string()\n return \"${t} ${u} ${g} ${xs} ${fx}\"\n}\nfn bad(t: (Int, Opaque), l: List<Int>, oa: [Opaque], ofx: [Opaque; 2]) -> String {\n let a = t.to_string()\n return \"${t}${l}${oa}${ofx}\"\n}");
     assert_eq!(run.errors, ["(Int, Opaque) has no methods", "(Int, Opaque) cannot be written in a string", "List<Int> has no methods", "[Opaque] cannot be written in a string", "[Opaque; 2] cannot be written in a string"]);
     assert_eq!(dump(&run, "f").split("; ").next(), Some("(let a (show t))"));
 }
@@ -962,7 +964,7 @@ fn a_generic_call_finds_its_type_arguments_from_the_arguments() {
 
 #[test]
 fn a_lambda_without_a_value_fixes_a_result_variable_to_null() {
-    let run = main("fn once<R>(work: () -> R) -> R { return work() }\nfn f() {\n once(|| { })\n let n = once(|| 3)\n}");
+    let run = main("fn once<R>(work: fn() -> R) -> R { return work() }\nfn f() {\n once(|| { })\n let n = once(|| 3)\n}");
     assert_eq!(run.errors, Vec::<String>::new());
 }
 
@@ -1128,9 +1130,9 @@ fn trailing_arguments_of_a_variadic_call_make_a_list() {
 
 #[test]
 fn a_generic_function_is_a_value_when_its_type_arguments_are_known() {
-    let run = main("fn id<T>(x: T) -> T { return x }\nfn f() {\n let a: (Int) -> Int = id\n let c = id\n}");
+    let run = main("fn id<T>(x: T) -> T { return x }\nfn f() {\n let a: fn(Int) -> Int = id\n let c = id\n}");
     assert_eq!(run.errors, ["cannot infer the generic argument `T`"]);
-    assert_eq!(let_type(&run, "f", 0), "(Int) -> Int");
+    assert_eq!(let_type(&run, "f", 0), "fn(Int) -> Int");
 }
 
 #[test]
@@ -1247,16 +1249,16 @@ fn a_string_part_calls_to_string() {
 #[test]
 fn a_lambda_takes_its_parameter_types_from_the_context() {
     let run = with_collections(
-        "fn apply(f: (Int) -> Int, x: Int) -> Int { return f(x) }\nfn map<T, U>(xs: List<T>, f: (T) -> U) -> List<U> { return [] }\nfn f(xs: List<Int>) {\n let inc = |n: Int| n + 1\n let twice: (Int) -> Int = |n| n * 2\n let add = |a: Int, b: Int| -> Int { return a + b }\n let hi = || {}\n let r = apply(|n| n * 2, 4)\n let ys = map(xs, |n| n + 1)\n let zs = map(xs, |n| \"x\")\n let g = |n: Int| { if n > 0 { return 1 }\n return 2 }\n}",
+        "fn apply(f: fn(Int) -> Int, x: Int) -> Int { return f(x) }\nfn map<T, U>(xs: List<T>, f: fn(T) -> U) -> List<U> { return [] }\nfn f(xs: List<Int>) {\n let inc = |n: Int| n + 1\n let twice: fn(Int) -> Int = |n| n * 2\n let add = |a: Int, b: Int| -> Int { return a + b }\n let hi = || {}\n let r = apply(|n| n * 2, 4)\n let ys = map(xs, |n| n + 1)\n let zs = map(xs, |n| \"x\")\n let g = |n: Int| { if n > 0 { return 1 }\n return 2 }\n}",
     );
     assert_eq!(run.errors, Vec::<String>::new());
     let types: Vec<String> = (0..8).map(|n| let_type(&run, "f", n)).collect();
-    assert_eq!(types, ["(Int) -> Int", "(Int) -> Int", "(Int, Int) -> Int", "() -> Null", "Int", "List<Int>", "List<String>", "(Int) -> Int"]);
+    assert_eq!(types, ["fn(Int) -> Int", "fn(Int) -> Int", "fn(Int, Int) -> Int", "fn() -> Null", "Int", "List<Int>", "List<String>", "fn(Int) -> Int"]);
 }
 
 #[test]
 fn a_lambda_needs_its_types_and_its_results_agree() {
-    let run = with_collections("fn f() {\n let a = |x| x\n let b: (Int, Int) -> Int = |a| a\n let c = |n: Int| { if n > 0 { return 1 }\n return \"a\" }\n let d: (Int) -> Int = |n| { return \"a\" }\n let e: (Int) -> Int = |n| { }\n}");
+    let run = with_collections("fn f() {\n let a = |x| x\n let b: fn(Int, Int) -> Int = |a| a\n let c = |n: Int| { if n > 0 { return 1 }\n return \"a\" }\n let d: fn(Int) -> Int = |n| { return \"a\" }\n let e: fn(Int) -> Int = |n| { }\n}");
     assert_eq!(
         run.errors,
         ["parameter `x` needs a type", "expected a function of 2 parameters, found 1", "parameter `a` needs a type", "expected Int, found String", "expected Int, found String", "missing return"]
@@ -1283,7 +1285,7 @@ fn a_lambda_writes_a_captured_var_but_not_a_captured_let() {
 
 #[test]
 fn a_send_lambda_captures_no_var() {
-    let run = with_collections("fn f() {\n var n = 0\n let k = 1\n let a: Send () -> Int = || k\n let b: Send () -> Int = || n\n let c: () -> Int = || n\n}");
+    let run = with_collections("fn f() {\n var n = 0\n let k = 1\n let a: Send fn() -> Int = || k\n let b: Send fn() -> Int = || n\n let c: fn() -> Int = || n\n}");
     assert_eq!(run.errors, ["a lambda that captures a `var` is not Sendable"]);
 }
 
@@ -1329,7 +1331,7 @@ fn an_attribute_the_compiler_does_not_define_is_unknown_on_an_item_and_on_a_vari
 
 #[test]
 fn the_attributes_the_compiler_defines_are_these_and_no_others() {
-    assert_eq!(crate::resolve::KNOWN, ["blocking", "stable", "ignore"]);
+    assert_eq!(crate::resolve::KNOWN, ["blocking", "stable", "ignore", "repr"]);
 }
 
 /// Runs `text` as `main` with universal concurrency types available.
@@ -1382,16 +1384,16 @@ fn a_task_returns_only_a_sendable_value() {
 
 #[test]
 fn a_send_function_returns_only_a_sendable_value() {
-    let run = with_sync("class Cell { var n: Int }\nfn run(f: Send () -> Cell) {}\nfn ok(f: Send () -> Int) {}\nfn g() {\n ok(|| 1)\n run(|| Cell { n: 1 })\n}");
-    assert_eq!(run.errors, ["a Send function cannot return Cell"]);
+    let run = with_sync("class Cell { var n: Int }\nfn run(f: Send fn() -> Cell) {}\nfn ok(f: Send fn() -> Int) {}\nfn leak(var xs: List<Int>) -> List<Int> { return xs }\nfn run_leak(f: Send fn(var List<Int>) -> List<Int>) {}\nfn g() {\n ok(|| 1)\n run(|| Cell { n: 1 })\n run_leak(leak)\n}");
+    assert_eq!(run.errors, ["a Send function cannot return Cell", "a Send function cannot return List<Int>"]);
 }
 
 #[test]
 fn a_send_function_takes_named_functions_and_lambdas_of_sendable_captures() {
     let run = with_sync(
-        "fn run(f: Send (Int) -> Int) -> Int { return f(1) }\nfn add(n: Int) -> Int { return n + 1 }\nfn f() {\n var k = 0\n let xs = [1]\n let a = run(add)\n let b = run(|n| n + xs[0])\n let c = run(|n| n + k)\n let g = |n: Int| n\n let d = run(g)\n}",
+        "fn run(f: Send fn(Int) -> Int) -> Int { return f(1) }\nfn add(n: Int) -> Int { return n + 1 }\nfn f() {\n var k = 0\n let xs = [1]\n let a = run(add)\n let b = run(|n| n + xs[0])\n let c = run(|n| n + k)\n let g = |n: Int| n\n let d = run(g)\n}",
     );
-    assert_eq!(run.errors, ["`xs` is not Sendable: List<Int>", "a lambda that captures a `var` is not Sendable", "expected Send (Int) -> Int, found (Int) -> Int"]);
+    assert_eq!(run.errors, ["`xs` is not Sendable: List<Int>", "a lambda that captures a `var` is not Sendable", "expected Send fn(Int) -> Int, found fn(Int) -> Int"]);
 }
 
 #[test]
@@ -1429,7 +1431,7 @@ fn a_once_holds_only_what_cannot_change_inside() {
 
 #[test]
 fn a_mutex_or_once_cannot_hold_a_function_or_a_stream() {
-    let run = with_sync("fn a(m: Mutex<() -> Int>) {}\nfn b(o: Once<Stream<Int>>) {}\nfn c(m: Mutex<List<Int>>, n: Mutex<Int>) {}");
+    let run = with_sync("fn a(m: Mutex<fn() -> Int>) {}\nfn b(o: Once<Stream<Int>>) {}\nfn c(m: Mutex<List<Int>>, n: Mutex<Int>) {}");
     assert_eq!(run.errors, ["a `Mutex` or `Once` cannot hold a function or a Stream"; 2]);
 }
 
@@ -1455,9 +1457,9 @@ fn a_channel_of_a_type_parameter_is_not_checked_until_it_is_written_out() {
 #[test]
 fn a_function_fits_a_function_type_by_its_parameters_and_result() {
     let run = with_collections(
-        "fn one(n: Int) -> Int { return n }\nfn bump(var n: Int) { n += 1 }\nfn f() {\n let a: (Int) -> Int? = one\n let b: (Int?) -> Int = one\n let c: (Int) -> Null = one\n let d: (var Int) -> Int = one\n let e: (Int) -> Int = one\n let g: (Int) -> Null = bump\n let h: (var Int) -> Null = bump\n let s: Stream<Int?> = count(1)\n let t: Stream<String> = count(1)\n}\nfn count(n: Int) -> Stream<Int> {\n yield n\n}",
+        "fn one(n: Int) -> Int { return n }\nfn bump(var n: Int) { n += 1 }\nfn f() {\n let a: fn(Int) -> Int? = one\n let b: fn(Int?) -> Int = one\n let c: fn(Int) -> Null = one\n let d: fn(var Int) -> Int = one\n let e: fn(Int) -> Int = one\n let g: fn(Int) -> Null = bump\n let h: fn(var Int) -> Null = bump\n let s: Stream<Int?> = count(1)\n let t: Stream<String> = count(1)\n}\nfn count(n: Int) -> Stream<Int> {\n yield n\n}",
     );
-    assert_eq!(run.errors, ["expected (Int?) -> Int, found (Int) -> Int", "expected (Int) -> Null, found (var Int) -> Null", "expected Stream<String>, found Stream<Int>"]);
+    assert_eq!(run.errors, ["expected fn(Int?) -> Int, found fn(Int) -> Int", "expected fn(Int) -> Null, found fn(var Int) -> Null", "expected Stream<String>, found Stream<Int>"]);
 }
 
 #[test]
@@ -1675,6 +1677,45 @@ fn custom_slice_and_stream_for_loop_dispatch() {
     assert_eq!(let_type(&ok, "f", 0), "BoxView");
     assert_eq!(let_type(&ok, "f", 1), "BoxView");
     assert_eq!(let_type(&ok, "f", 2), "BoxView");
+}
+
+#[test]
+fn dyn_trait_coercion_dispatch_and_downcast() {
+    let ok = with_collections(
+        "trait Describable {\n fn describe(self) -> String\n}\nstruct Point { x: Int }\nextend Point {\n pub fn describe(self) -> String { return \"point\" }\n}\nfn use_it(d: dyn Describable) -> String {\n if d is Point { return d.describe() }\n return d.describe()\n}\nfn send_it(d: dyn (Describable + Send)) -> String { return d.describe() }\nfn main() -> String {\n let p = Point { x: 1 }\n let d: dyn Describable = p\n let s = send_it(p)\n return use_it(d)\n}",
+    );
+    assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+    assert_eq!(let_type(&ok, "main", 1), "dyn Describable");
+    assert_eq!(let_type(&ok, "main", 2), "String");
+}
+
+#[test]
+fn dyn_trait_object_safety_and_send_checks() {
+    let bad_self = with_collections("trait EqSelf { fn eq_other(self, other: Self) -> Bool }\nfn f(x: dyn EqSelf) {}");
+    assert!(!bad_self.errors.is_empty());
+
+    let bad_generic = with_collections("trait GenMethod { fn id<T>(self, x: T) -> T }\nfn f(x: dyn GenMethod) {}");
+    assert!(!bad_generic.errors.is_empty());
+
+    let bad_static = with_collections("trait NoSelf { fn make() -> Int }\nfn f(x: dyn NoSelf) {}");
+    assert!(!bad_static.errors.is_empty());
+
+    let bad_send = with_collections(
+        "trait T { fn run(self) -> Int }\nclass MutCell { var v: Int }\nextend MutCell { pub fn run(self) -> Int { self.v } }\nfn take(x: dyn (T + Send)) -> Int { x.run() }\nfn main() -> Int { take(MutCell { v: 1 }) }",
+    );
+    assert!(!bad_send.errors.is_empty());
+}
+
+#[test]
+fn extern_c_fn_callbacks_check_captures_and_c_abi_types() {
+    let ok = with_collections("fn add_cb(a: Int32, b: Int32) -> Int32 { return a + b }\nfn main() -> Int32 {\n    let f: extern \"C\" fn(Int32, Int32) -> Int32 = |x, y| x + y\n    let g: extern \"C\" fn(Int32, Int32) -> Int32 = add_cb\n    return f(1i32, 2i32) + g(3i32, 4i32)\n}");
+    assert!(ok.errors.is_empty(), "errors: {:?}", ok.errors);
+
+    let bad_capture = with_collections("fn main() -> Int32 {\n    let k = 10i32\n    let f: extern \"C\" fn(Int32) -> Int32 = |x| x + k\n    return f(1i32)\n}");
+    assert!(bad_capture.errors.iter().any(|e| e.contains("capture")), "errors: {:?}", bad_capture.errors);
+
+    let bad_param = with_collections("fn main() {\n    let f: extern \"C\" fn(String) = |s| {}\n}");
+    assert!(bad_param.errors.iter().any(|e| e.contains("C ABI")), "errors: {:?}", bad_param.errors);
 }
 
 

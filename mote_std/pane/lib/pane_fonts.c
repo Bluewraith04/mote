@@ -10,7 +10,7 @@
 
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
-#include "vendor/raylib/src/external/stb_truetype.h"
+#include "vendor/stb_truetype.h"
 
 #ifdef _WIN32
 extern const unsigned char font_sans_data[];

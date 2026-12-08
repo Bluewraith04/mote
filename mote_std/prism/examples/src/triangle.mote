@@ -1,0 +1,49 @@
+// Offscreen RGB triangle example using `RenderSpec.vertex<V>()` and `target.draw()`.
+
+import { Color, RenderSpec, Vec2f, Vec4f, device } from prism
+import { write_ppm } from .ppm
+
+struct Vert {
+    pos: Vec2f
+    color: Vec4f
+}
+
+const SHADER = "struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4<f32>(pos, 0.0, 1.0);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}"
+
+pub fn run(out_dir: String) -> Result<String, StdError> {
+    let verts: [Vert] = [
+        Vert { pos: Vec2f.new( 0.0,  0.75), color: Vec4f.new(1.0, 0.2, 0.2, 1.0) },
+        Vert { pos: Vec2f.new(-0.75, -0.65), color: Vec4f.new(0.2, 1.0, 0.2, 1.0) },
+        Vert { pos: Vec2f.new( 0.75, -0.65), color: Vec4f.new(0.2, 0.4, 1.0, 1.0) },
+    ]
+    let path = "${out_dir}/triangle.ppm"
+    with dev = device()? {
+        let pipe = dev.render(RenderSpec.new(SHADER).vertex<Vert>())?
+        let vb = dev.vertex_buffer(verts)?
+        let target = dev.render_target(256, 256)?
+        target.draw(Color.rgb(0.08, 0.09, 0.12), |var pass| {
+            pass.use_kernel(pipe)?
+            pass.vertices(vb)?
+            return pass.draw(3)
+        })?
+        let px = target.read_rgba()?
+        write_ppm(path, 256, 256, px)?
+    }
+    return Ok(path)
+}

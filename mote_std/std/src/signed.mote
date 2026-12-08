@@ -1,6 +1,6 @@
 // Methods and trait conformances for sized signed integers.
 import std.numeric as n
-import { Clone, Debug, Display, Eq, Ord } from std.traits
+import std.traits.{ Clone, Debug, Display, Eq, Ord }
 
 extend Int8: (Display, Debug, Eq, Ord, Clone) {
     pub fn eq(self, other: Int8) -> Bool { return self == other }
@@ -52,6 +52,10 @@ extend Int8: (Display, Debug, Eq, Ord, Clone) {
     pub fn overflowing_neg(self) -> (Int8, Bool) { return n.overflowing_neg(self) }
     pub fn overflowing_shl(self, bits: Int) -> (Int8, Bool) { return n.overflowing_shl(self, bits) }
     pub fn overflowing_shr(self, bits: Int) -> (Int8, Bool) { return n.overflowing_shr(self, bits) }
+
+    pub fn trailing_zeros(self) -> Int { return n.trailing_zeros(self) }
+    pub fn leading_zeros(self) -> Int { return n.leading_zeros(self) }
+    pub fn count_ones(self) -> Int { return n.count_ones(self) }
 }
 
 extend Int16: (Display, Debug, Eq, Ord, Clone) {
@@ -104,6 +108,10 @@ extend Int16: (Display, Debug, Eq, Ord, Clone) {
     pub fn overflowing_neg(self) -> (Int16, Bool) { return n.overflowing_neg(self) }
     pub fn overflowing_shl(self, bits: Int) -> (Int16, Bool) { return n.overflowing_shl(self, bits) }
     pub fn overflowing_shr(self, bits: Int) -> (Int16, Bool) { return n.overflowing_shr(self, bits) }
+
+    pub fn trailing_zeros(self) -> Int { return n.trailing_zeros(self) }
+    pub fn leading_zeros(self) -> Int { return n.leading_zeros(self) }
+    pub fn count_ones(self) -> Int { return n.count_ones(self) }
 }
 
 extend Int32: (Display, Debug, Eq, Ord, Clone) {
@@ -156,4 +164,8 @@ extend Int32: (Display, Debug, Eq, Ord, Clone) {
     pub fn overflowing_neg(self) -> (Int32, Bool) { return n.overflowing_neg(self) }
     pub fn overflowing_shl(self, bits: Int) -> (Int32, Bool) { return n.overflowing_shl(self, bits) }
     pub fn overflowing_shr(self, bits: Int) -> (Int32, Bool) { return n.overflowing_shr(self, bits) }
+
+    pub fn trailing_zeros(self) -> Int { return n.trailing_zeros(self) }
+    pub fn leading_zeros(self) -> Int { return n.leading_zeros(self) }
+    pub fn count_ones(self) -> Int { return n.count_ones(self) }
 }

@@ -1,0 +1,16 @@
+start
+test "main thread identity and affinity across blocking calls"
+passed
+| affinity ok
+test "start_with valid and invalid config"
+passed
+| spawn_with ok
+test "thread scoped waits for all spawned threads"
+passed
+| scope ok
+test "os thread and task.start interop with set_workers"
+passed
+| interop ok
+test "fault inside thread is caught by join"
+passed
+| fault ok

@@ -10,12 +10,12 @@ pub trait Args {
 }
 
 /// A `T` read from the words with the `flags` of its type.
-pub fn parse_args<T: Args>(words: List<String>) -> Result<T, Error> {
+pub fn parse_args<T: Args>(words: List<String>) -> Result<T, StdError> {
     return parse<T>(words, T.flags())
 }
 
 /// A `T` read from the program's own arguments.
-pub fn from_env<T: Args>() -> Result<T, Error> {
+pub fn from_env<T: Args>() -> Result<T, StdError> {
     return parse<T>(args().to_list(), T.flags())
 }
 
@@ -25,7 +25,7 @@ pub fn help_wanted() -> Bool {
 }
 
 /// Parses the program's arguments into `T`, or prints `usage_text<T>(program)` and returns `Ok(null)` when `--help` or `-h` is present.
-pub fn from_env_or_help<T: Args>(program: String) -> Result<T?, Error> {
+pub fn from_env_or_help<T: Args>(program: String) -> Result<T?, StdError> {
     let words = args().to_list()
     if help_requested(words) {
         print(usage<T>(program, T.flags())?)
@@ -35,6 +35,6 @@ pub fn from_env_or_help<T: Args>(program: String) -> Result<T?, Error> {
 }
 
 /// The usage text of a `T` with the `flags` of its type.
-pub fn usage_text<T: Args>(program: String) -> Result<String, Error> {
+pub fn usage_text<T: Args>(program: String) -> Result<String, StdError> {
     return usage<T>(program, T.flags())
 }

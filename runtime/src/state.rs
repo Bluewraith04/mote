@@ -1,15 +1,18 @@
 //! The runtime of one program: its heap, its fault table and what runs when the program stops.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use mote_abi::{FaultTable, HandleKind, Kind, Region, TaskContext, TypeId, TypeTable, ELEMENTS_OFFSET, TASK_FAULTED};
+#[cfg(any(test, feature = "testing"))]
+use mote_abi::Region;
+use mote_abi::{FaultTable, HandleKind, Kind, TaskContext, TypeId, TypeTable, ELEMENTS_OFFSET, TASK_FAULTED};
 use mote_heap::{Config, Full, Heap, Object, World};
 
-use mote_scheduler::TaskHandle;
+use mote_scheduler::{BackgroundScheduler, TaskHandle, Wake};
 
 use crate::channels::Channels;
 use crate::collect::{CodeMap, Top, Visit};
@@ -17,12 +20,24 @@ use crate::locks::Locks;
 use crate::ports::{release_handle, Ports};
 use crate::report::FaultReport;
 use crate::tasks::{Cleanup, Tasks};
+use crate::threads::Threads;
+use crate::waiter::{next_waiter_id, ThreadPark, Waiter};
+
+thread_local! {
+    static OS_CONTEXT: Cell<*mut TaskContext> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+/// Returns the `TaskContext` registered on the current OS thread (main or `std.thread`), if any.
+pub(crate) fn current_os_context() -> *mut TaskContext {
+    OS_CONTEXT.with(Cell::get)
+}
 
 /// What the host does with a fault; it ends the task or the process, and if it returns the process aborts.
 pub type FaultHook = Arc<dyn Fn(&FaultReport) + Send + Sync>;
 
 /// A mutator that has joined: its context by address, and where it waits while it is parked at a safepoint or in a blocking call.
 pub(crate) struct Joined {
+    pub(crate) id: u64,
     pub(crate) context: usize,
     pub(crate) top: Option<Top>,
     /// A stop waits for it to poll; false while its task is blocked in a call of the runtime.
@@ -31,6 +46,8 @@ pub(crate) struct Joined {
     pub(crate) task: Option<TaskHandle>,
     /// The number of the program's task the scheduler task runs.
     pub(crate) number: Option<usize>,
+    /// The number of the program's OS thread, when this mutator is a `std.thread`.
+    pub(crate) thread: Option<usize>,
     /// The `with` and `scope` blocks the task is inside, innermost last.
     pub(crate) cleanups: Vec<Cleanup>,
 }
@@ -38,17 +55,25 @@ pub(crate) struct Joined {
 pub struct Runtime {
     heap: Heap,
     world: World,
+    next_mutator_id: AtomicU64,
+    pub(crate) main_thread_id: AtomicU64,
     /// The mutators, whose contexts a stop makes poll.
     pub(crate) mutators: Mutex<Vec<Joined>>,
     pub(crate) tasks: Mutex<Tasks>,
+    pub(crate) threads: Mutex<Threads>,
     pub(crate) channels: Mutex<Channels>,
     pub(crate) locks: Mutex<Locks>,
     /// The ports the program opened, in order.
     pub(crate) ports: Mutex<Ports>,
-    /// The host feeds the ports on the scheduler's clock, so an open port is no source outside the scheduler.
-    scripted: AtomicBool,
+    scheduler_config: Mutex<mote_scheduler::Config>,
+    bg_scheduler: OnceLock<BackgroundScheduler>,
+    os_active: AtomicUsize,
+    open_ports: AtomicUsize,
+    deadlock: Mutex<Option<String>>,
+    parked_os: Mutex<Vec<Arc<ThreadPark>>>,
     code: OnceLock<CodeMap>,
     collections: AtomicUsize,
+    #[cfg(any(test, feature = "testing"))]
     problems: Mutex<Vec<String>>,
     faults: FaultTable,
     hook: Mutex<Option<FaultHook>>,
@@ -76,14 +101,23 @@ impl Runtime {
             Self {
                 heap,
                 world: World::new(),
+                next_mutator_id: AtomicU64::new(2),
+                main_thread_id: AtomicU64::new(0),
                 mutators: Mutex::new(Vec::new()),
                 tasks: Mutex::new(Tasks::default()),
+                threads: Mutex::new(Threads::default()),
                 channels: Mutex::new(Channels::default()),
                 locks: Mutex::new(Locks::default()),
                 ports: Mutex::new(Ports::default()),
-                scripted: AtomicBool::new(false),
+                scheduler_config: Mutex::new(mote_scheduler::Config::new()),
+                bg_scheduler: OnceLock::new(),
+                os_active: AtomicUsize::new(0),
+                open_ports: AtomicUsize::new(0),
+                deadlock: Mutex::new(None),
+                parked_os: Mutex::new(Vec::new()),
                 code: OnceLock::new(),
                 collections: AtomicUsize::new(0),
+                #[cfg(any(test, feature = "testing"))]
                 problems: Mutex::new(Vec::new()),
                 faults,
                 hook: Mutex::new(None),
@@ -108,21 +142,13 @@ impl Runtime {
             match handle {
                 HandleKind::Port => release_handle(object),
                 HandleKind::Task => self.task_free(object),
+                HandleKind::Thread => self.thread_free(object),
                 HandleKind::Channel => self.channel_free(object),
                 HandleKind::Mutex => self.mutex_free(object),
                 HandleKind::Once => self.once_free(object),
                 _ => {}
             }
         }
-    }
-
-    /// Makes the host the only source of port messages, fed on the scheduler's clock, so a virtual clock moves while a port is open.
-    pub fn set_scripted(&self, scripted: bool) {
-        self.scripted.store(scripted, Ordering::SeqCst);
-    }
-
-    pub(crate) fn is_scripted(&self) -> bool {
-        self.scripted.load(Ordering::SeqCst)
     }
 
     /// Keeps the frame descriptors and the static roots of the compiled code; the first call wins.
@@ -141,6 +167,7 @@ impl Runtime {
     }
 
     /// What the checks of the collections found wrong, which the heap's `verify` setting turns on; the list is emptied.
+    #[cfg(any(test, feature = "testing"))]
     pub fn take_problems(&self) -> Vec<String> {
         std::mem::take(&mut *self.problems.lock().expect("the problems"))
     }
@@ -149,6 +176,7 @@ impl Runtime {
     pub fn alloc(&self, context: &mut TaskContext, ty: TypeId, count: u64) -> Result<Object, Full> {
         let mut region = context.region();
         let result = self.heap.alloc(&mut region, ty, count);
+        #[cfg(any(test, feature = "testing"))]
         if self.heap.config().torture {
             // The next object is not bumped inline, so each allocation reaches this function and the poll that follows it.
             region = Region { cursor: 0, limit: 0 };
@@ -171,7 +199,11 @@ impl Runtime {
     }
 
     fn wants_collection(&self) -> bool {
-        self.heap.config().torture || self.heap.wants_collection()
+        #[cfg(any(test, feature = "testing"))]
+        if self.heap.config().torture {
+            return true;
+        }
+        self.heap.wants_collection()
     }
 
     /// Keeps what the code generator knows about the program for the helpers its code calls; the first call wins.
@@ -261,10 +293,178 @@ impl Runtime {
         context.runtime = Arc::as_ptr(self) as u64;
     }
 
+    /// Allocates a unique non-zero mutator identifier.
+    pub(crate) fn alloc_mutator_id(&self) -> u64 {
+        self.next_mutator_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// The mutator identifier of `context`, or 1 if not joined (never 0, which means unlocked).
+    pub(crate) fn mutator_id(&self, context: *const TaskContext) -> u64 {
+        self.mutators
+            .lock()
+            .expect("the mutators")
+            .iter()
+            .find(|joined| joined.context == context as usize)
+            .map_or(1, |joined| joined.id)
+    }
+
+    /// Whether a mutator with `id` is still active.
+    pub(crate) fn mutator_alive(&self, id: u64) -> bool {
+        id == 1 || (id > 1 && self.mutators.lock().expect("the mutators").iter().any(|joined| joined.id == id))
+    }
+
+    /// Stores the scheduler configuration used when the lazy background pool starts.
+    pub fn set_scheduler_config(&self, config: mote_scheduler::Config) {
+        *self.scheduler_config.lock().expect("the scheduler config") = config;
+    }
+
+    /// Sets the worker count before the lazy background pool starts; returns false if already started.
+    pub fn set_workers(&self, count: i64) -> bool {
+        if self.bg_scheduler.get().is_some() {
+            return false;
+        }
+        self.scheduler_config.lock().expect("the scheduler config").workers = count.max(1) as usize;
+        true
+    }
+
+    /// Lazily starts and returns the background scheduler pool.
+    pub(crate) fn ensure_bg_scheduler(&self) -> &BackgroundScheduler {
+        self.bg_scheduler.get_or_init(|| {
+            let config = self.scheduler_config.lock().expect("the scheduler config").clone();
+            let initial_foreign = self.os_active.load(Ordering::SeqCst) + self.open_ports.load(Ordering::SeqCst);
+            // SAFETY: `Runtime` is always allocated inside an `Arc` via `Runtime::new`.
+            let weak = unsafe {
+                Arc::increment_strong_count(self as *const Self);
+                let arc = Arc::from_raw(self as *const Self);
+                Arc::downgrade(&arc)
+            };
+            let hook = Arc::new(move |report: &mote_scheduler::Deadlock| {
+                if let Some(rt) = weak.upgrade() {
+                    rt.trigger_deadlock(report.to_string());
+                }
+            });
+            BackgroundScheduler::start_with(config, initial_foreign, Some(hook)).expect("a background scheduler")
+        })
+    }
+
+    pub(crate) fn os_mutator_enter(&self) {
+        self.os_active.fetch_add(1, Ordering::SeqCst);
+        if let Some(bg) = self.bg_scheduler.get() {
+            bg.enter_foreign();
+        }
+    }
+
+    pub(crate) fn os_mutator_leave(&self) {
+        self.os_active.fetch_sub(1, Ordering::SeqCst);
+        if let Some(bg) = self.bg_scheduler.get() {
+            bg.leave_foreign();
+        }
+    }
+
+    pub(crate) fn open_port_enter(&self) {
+        self.open_ports.fetch_add(1, Ordering::SeqCst);
+        if let Some(bg) = self.bg_scheduler.get() {
+            bg.enter_foreign();
+        }
+    }
+
+    pub(crate) fn open_port_leave(&self) {
+        self.open_ports.fetch_sub(1, Ordering::SeqCst);
+        if let Some(bg) = self.bg_scheduler.get() {
+            bg.leave_foreign();
+        }
+    }
+
+    fn trigger_deadlock(&self, message: String) {
+        *self.deadlock.lock().expect("the deadlock") = Some(message);
+        let parked = std::mem::take(&mut *self.parked_os.lock().expect("the parked os threads"));
+        for park in parked {
+            park.wake();
+        }
+    }
+
+    /// Shuts down the lazy background scheduler pool if it was started.
+    pub fn shutdown_background(&self) {
+        if let Some(bg) = self.bg_scheduler.get() {
+            bg.shutdown();
+        }
+    }
+
+    /// Current clock nanoseconds on the scheduler clock (in a task) or monotonic runtime clock (on an OS thread).
+    pub(crate) fn now_ns(&self) -> u64 {
+        if mote_scheduler::in_a_task() {
+            mote_scheduler::now()
+        } else {
+            self.monotonic_now()
+        }
+    }
+
+    /// Creates a `Waiter` for the calling mutator (`Task` or OS `Thread`), returning `(waiter, thread_park, waiter_id)`.
+    pub(crate) fn prepare_wait(&self, _context: *const TaskContext) -> (Waiter, Option<Arc<ThreadPark>>, u64) {
+        let id = next_waiter_id();
+        if mote_scheduler::in_a_task() {
+            let task = mote_scheduler::current();
+            (Waiter::Task { id, task }, None, id)
+        } else {
+            // SAFETY: `Runtime` is always allocated inside an `Arc` via `Runtime::new`.
+            let weak = unsafe {
+                Arc::increment_strong_count(self as *const Self);
+                let arc = Arc::from_raw(self as *const Self);
+                Arc::downgrade(&arc)
+            };
+            let park = ThreadPark::new(Some(weak));
+            (Waiter::Thread { id, park: Arc::clone(&park) }, Some(park), id)
+        }
+    }
+
+    /// Parks the calling mutator (`Task` or OS `Thread`) inside `blocked`.
+    pub(crate) fn park_waiter(&self, context: &mut TaskContext, top: Top, park: Option<Arc<ThreadPark>>, reason: &str) -> Wake {
+        match park {
+            None => self.blocked(context, top, || mote_scheduler::park_on(reason)),
+            Some(park) => {
+                self.parked_os.lock().expect("the parked os threads").push(Arc::clone(&park));
+                if park.begin_park() {
+                    self.os_mutator_leave();
+                    if self.os_active.load(Ordering::SeqCst) == 0 && self.open_ports.load(Ordering::SeqCst) == 0 && self.bg_scheduler.get().is_none() {
+                        self.trigger_deadlock("deadlock: all threads wait and nothing can wake them".to_string());
+                    } else {
+                        self.blocked(context, top, || park.wait());
+                    }
+                }
+                self.parked_os.lock().expect("the parked os threads").retain(|p| !Arc::ptr_eq(p, &park));
+                if let Some(message) = self.deadlock.lock().expect("the deadlock").clone() {
+                    let report = FaultReport {
+                        kind: mote_abi::FaultKind::Deadlock,
+                        message,
+                        site: None,
+                        span: None,
+                        backtrace: crate::report::backtrace(top.fp, top.pc),
+                    };
+                    self.stop(context, report);
+                }
+                Wake::Woken
+            }
+        }
+    }
+
+    /// Parks the calling mutator with a timeout in nanoseconds.
+    pub(crate) fn park_waiter_timeout(&self, context: &mut TaskContext, top: Top, park: Option<Arc<ThreadPark>>, ns: u64, reason: &str) -> Wake {
+        match park {
+            None => self.blocked(context, top, || mote_scheduler::park_timeout(ns, reason)),
+            Some(park) => {
+                let woken = self.blocked(context, top, || park.wait_timeout(Duration::from_nanos(ns)));
+                if woken { Wake::Woken } else { Wake::TimedOut }
+            }
+        }
+    }
+
     /// Counts the attached context's task as a mutator: a stop waits until its code polls.
     pub fn join(&self, context: &mut TaskContext) {
         self.world.enter();
-        self.mutators.lock().expect("the mutators").push(Joined { context: context as *mut TaskContext as usize, top: None, counted: true, task: None, number: None, cleanups: Vec::new() });
+        self.os_mutator_enter();
+        let id = self.alloc_mutator_id();
+        OS_CONTEXT.with(|cell| cell.set(context as *mut TaskContext));
+        self.mutators.lock().expect("the mutators").push(Joined { id, context: context as *mut TaskContext as usize, top: None, counted: true, task: None, number: None, thread: None, cleanups: Vec::new() });
     }
 
     /// Counts the program's first task as a mutator, as `join` does for a thread; a stop scans its stack through the scheduler's handle while it is blocked in the runtime.
@@ -282,8 +482,37 @@ impl Runtime {
 
     /// Counts the calling scheduler task as a mutator, as `join` does for a thread's program.
     pub(crate) fn task_enter(&self, context: *mut TaskContext, task: TaskHandle, number: Option<usize>) {
+        let id = self.alloc_mutator_id();
+        self.task_enter_id(context, task, number, id);
+    }
+
+    /// Like `task_enter`, using a pre-allocated mutator ID.
+    pub(crate) fn task_enter_id(&self, context: *mut TaskContext, task: TaskHandle, number: Option<usize>, id: u64) {
         self.world.enter();
-        self.mutators.lock().expect("the mutators").push(Joined { context: context as usize, top: None, counted: true, task: Some(task), number, cleanups: Vec::new() });
+        self.mutators.lock().expect("the mutators").push(Joined { id, context: context as usize, top: None, counted: true, task: Some(task), number, thread: None, cleanups: Vec::new() });
+    }
+
+    /// Counts an explicit OS thread as a mutator.
+    pub(crate) fn thread_enter(&self, context: *mut TaskContext, id: u64, thread_id: usize) {
+        self.world.enter();
+        OS_CONTEXT.with(|cell| cell.set(context));
+        self.mutators.lock().expect("the mutators").push(Joined { id, context: context as usize, top: None, counted: true, task: None, number: None, thread: Some(thread_id), cleanups: Vec::new() });
+    }
+
+    /// Stops counting an explicit OS thread, whose context is gone from the list.
+    pub(crate) fn thread_exit(&self, context: *mut TaskContext) {
+        OS_CONTEXT.with(|cell| {
+            if cell.get() == context {
+                cell.set(std::ptr::null_mut());
+            }
+        });
+        self.task_exit(context);
+    }
+
+    /// The thread record index of `context`, if it belongs to a spawned `std.thread`.
+    pub(crate) fn spawned_thread(&self, context: *mut TaskContext) -> Option<usize> {
+        let mutators = self.mutators.lock().expect("the mutators");
+        mutators.iter().find(|joined| joined.context == context as usize).and_then(|joined| joined.thread)
     }
 
     /// Stops counting a scheduler task, whose context is gone from the list.
@@ -292,8 +521,13 @@ impl Runtime {
             let mut mutators = self.mutators.lock().expect("the mutators");
             mutators.iter().position(|found| found.context == context as usize).map(|at| mutators.swap_remove(at))
         };
-        if found.is_some_and(|found| found.counted) {
-            self.world.leave();
+        if let Some(found) = found {
+            if found.counted {
+                self.world.leave();
+            }
+            if found.task.is_none() {
+                self.os_mutator_leave();
+            }
         }
     }
 
@@ -321,12 +555,22 @@ impl Runtime {
     /// Stops counting the context's task as a mutator.
     pub fn leave(&self, context: &mut TaskContext) {
         let address = context as *mut TaskContext as usize;
+        OS_CONTEXT.with(|cell| {
+            if std::ptr::eq(cell.get(), context) {
+                cell.set(std::ptr::null_mut());
+            }
+        });
         let found = {
             let mut mutators = self.mutators.lock().expect("the mutators");
             mutators.iter().position(|found| found.context == address).map(|at| mutators.swap_remove(at))
         };
-        if found.is_some() {
-            self.world.leave();
+        if let Some(found) = found {
+            if found.counted {
+                self.world.leave();
+            }
+            if found.task.is_none() {
+                self.os_mutator_leave();
+            }
         }
     }
 
@@ -386,12 +630,16 @@ impl Runtime {
             (mutators.iter().map(|joined| joined.context).collect(), stacks, resources)
         };
         let mut objects = self.tasks.lock().expect("the tasks").roots();
+        objects.extend(self.threads.lock().expect("the threads").roots());
         objects.extend(resources);
         objects.extend(self.channels.lock().expect("the channels").roots());
         let mut visit = Visit { code: self.code.get(), stacks, objects, contexts };
         let found = self.heap.collect(&mut visit);
         self.collections.fetch_add(1, Ordering::Relaxed);
+        #[cfg(any(test, feature = "testing"))]
         self.problems.lock().expect("the problems").extend(found.problems);
+        #[cfg(not(any(test, feature = "testing")))]
+        let _ = found;
     }
 
     /// The runtime a context is attached to.
@@ -413,6 +661,9 @@ impl Runtime {
         }
         if self.spawned(context).is_some() {
             self.end_task(context, TASK_FAULTED, Some(report));
+        }
+        if let Some(thread_id) = self.spawned_thread(context) {
+            self.end_thread(context, thread_id, TASK_FAULTED, Some(report));
         }
         let hook = self.hook.lock().expect("the hook").clone();
         match hook {
@@ -446,7 +697,7 @@ mod tests {
         let mut left = TaskContext::default();
         runtime.join(&mut left);
         runtime.leave(&mut left);
-        runtime.mutators.lock().expect("the mutators").push(Joined { context: &mut kept as *mut TaskContext as usize, top: None, counted: true, task: None, number: None, cleanups: Vec::new() });
+        runtime.mutators.lock().expect("the mutators").push(Joined { id: 999, context: &mut kept as *mut TaskContext as usize, top: None, counted: true, task: None, number: None, thread: None, cleanups: Vec::new() });
         // The kept context is not a mutator of the world, so the stop does not wait for it.
         // SAFETY: both contexts are alive.
         unsafe { runtime.stop_world(|| ()) };

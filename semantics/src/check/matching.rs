@@ -1,7 +1,6 @@
 use mote_base::{Id, Span};
 use mote_syntax as ast;
 
-use super::coerce::plan;
 use super::FnCx;
 use crate::cx::Cx;
 use crate::tree::{Arm, ArmBody, Block, Condition, Expr, ExprKind, Match, Pattern, StmtKind};
@@ -86,9 +85,9 @@ impl Cx<'_> {
         }
         let mut target = types[0];
         for &ty in &types[1..] {
-            target = if plan(self.program, ty, target).is_some() {
+            target = if self.plan_expr(f, ty, target).is_some() {
                 target
-            } else if plan(self.program, target, ty).is_some() {
+            } else if self.plan_expr(f, target, ty).is_some() {
                 ty
             } else if ty == TyId::UNIT {
                 self.program.types.optional(target)

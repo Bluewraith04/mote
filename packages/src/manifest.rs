@@ -36,22 +36,81 @@ impl fmt::Display for Version {
     }
 }
 
-/// Where a dependency is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    /// A directory.
-    Path,
-    /// A zip file.
-    Zip,
+/// The versions a dependency accepts: `^1.2.3` (or `1.2.3`, `1.2`, `1`) up to the next breaking version, or exactly `=1.2.3`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requirement {
+    pub min: Version,
+    /// How many of `major.minor.patch` were written.
+    parts: u8,
+    exact: bool,
 }
 
-/// A dependency on the package in a directory or a zip.
+impl Requirement {
+    /// The caret requirement on `version`.
+    pub fn caret(version: Version) -> Requirement {
+        Requirement { min: version, parts: 3, exact: false }
+    }
+
+    /// Whether the version satisfies the requirement.
+    pub fn matches(&self, version: &Version) -> bool {
+        if self.exact {
+            return *version == self.min;
+        }
+        let Version { major, minor, patch } = self.min;
+        let below = if major > 0 || self.parts == 1 {
+            Version { major: major + 1, minor: 0, patch: 0 }
+        } else if minor > 0 || self.parts == 2 {
+            Version { major: 0, minor: minor + 1, patch: 0 }
+        } else {
+            Version { major: 0, minor: 0, patch: patch + 1 }
+        };
+        *version >= self.min && *version < below
+    }
+}
+
+impl FromStr for Requirement {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, ()> {
+        let (exact, rest) = match text.trim() {
+            rest if rest.starts_with('=') => (true, &rest[1..]),
+            rest => (false, rest.strip_prefix('^').unwrap_or(rest)),
+        };
+        let parts = rest.split('.').count();
+        if !(1..=3).contains(&parts) || (exact && parts != 3) {
+            return Err(());
+        }
+        let padded = format!("{rest}{}", ".0".repeat(3 - parts));
+        Ok(Requirement { min: padded.parse()?, parts: parts as u8, exact })
+    }
+}
+
+impl fmt::Display for Requirement {
+    fn fmt(&self, out: &mut fmt::Formatter) -> fmt::Result {
+        let Version { major, minor, patch } = self.min;
+        let shown = match self.parts {
+            1 => format!("{major}"),
+            2 => format!("{major}.{minor}"),
+            _ => format!("{major}.{minor}.{patch}"),
+        };
+        write!(out, "{}{shown}", if self.exact { "=" } else { "^" })
+    }
+}
+
+/// Where a dependency comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A directory, as written relative to the directory of the manifest.
+    Path(String),
+    /// A version of the package of that name in the package cache.
+    Cache(Requirement),
+}
+
+/// A dependency on the package in a directory or the package cache.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dependency {
     pub name: String,
     pub source: Source,
-    /// As written, relative to the directory of the manifest.
-    pub path: String,
     /// The line of the entry in the manifest.
     pub line: u32,
 }
@@ -68,6 +127,8 @@ pub struct Manifest {
     pub description: Option<String>,
     pub license: Option<String>,
     pub authors: Vec<String>,
+    /// Default optimization level for `mote build` and `mote compile`.
+    pub opt_level: Option<String>,
     /// In the order written.
     pub dependencies: Vec<Dependency>,
     /// The line of `name` in the manifest.
@@ -127,6 +188,11 @@ impl Reader<'_> {
         text.parse().or_else(|()| self.fail(entry.line, key, format!("`{text}` is not a version: expected `major.minor.patch`")))
     }
 
+    fn requirement(&self, entry: &Entry, key: &str) -> Result<Requirement, PackageError> {
+        let text = self.string(entry, key)?;
+        text.parse().or_else(|()| self.fail(entry.line, key, format!("`{text}` is not a version requirement: expected `1.2.3`, `^1.2`, or `=1.2.3`")))
+    }
+
     fn name(&self, entry: &Entry, key: &str, text: &str) -> Result<(), PackageError> {
         if !is_name(text) {
             return self.fail(entry.line, key, format!("`{text}` is not a name: letters, digits and `_`, not starting with a digit"));
@@ -180,7 +246,7 @@ impl Reader<'_> {
         }
         let Some(name) = name else { return self.fail(line, "package.name", "missing") };
         let Some(version) = version else { return self.fail(line, "package.version", "missing") };
-        Ok(Manifest { name, version, mote, entry: entry_text.unwrap_or_else(|| DEFAULT_ENTRY.to_string()), description, license, authors, dependencies: Vec::new(), name_line, mote_line })
+        Ok(Manifest { name, version, mote, entry: entry_text.unwrap_or_else(|| DEFAULT_ENTRY.to_string()), description, license, authors, opt_level: None, dependencies: Vec::new(), name_line, mote_line })
     }
 
     fn strings(&self, entry: &Entry, key: &str) -> Result<Vec<String>, PackageError> {
@@ -194,33 +260,57 @@ impl Reader<'_> {
             .collect()
     }
 
+    fn build(&self, table: &Table) -> Result<Option<String>, PackageError> {
+        let mut opt_level = None;
+        for entry in table {
+            let key = format!("build.{}", entry.key);
+            match entry.key.as_str() {
+                "opt_level" => {
+                    let level = self.string(entry, &key)?;
+                    if !matches!(level.as_str(), "none" | "speed" | "size") {
+                        return self.fail(entry.line, &key, format!("`{level}` is not an optimization level: expected `none`, `speed`, or `size`"));
+                    }
+                    opt_level = Some(level);
+                }
+                _ => return self.fail(entry.line, &key, "unknown key"),
+            }
+        }
+        Ok(opt_level)
+    }
+
     fn dependencies(&self, table: &Table) -> Result<Vec<Dependency>, PackageError> {
         let mut found = Vec::new();
         for entry in table {
             let key = format!("dependencies.{}", entry.key);
             self.name(entry, &key, &entry.key)?;
-            let Value::Table(fields) = &entry.value else { return self.fail(entry.line, &key, format!("expected a table with `path` or `zip`, found {}", entry.value.kind())) };
-            let mut found_source = None;
-            for field in fields {
-                let source = match field.key.as_str() {
-                    "path" => Source::Path,
-                    "zip" => Source::Zip,
-                    other => return self.fail(field.line, &format!("{key}.{other}"), "unknown key: only `path` and `zip` are read"),
-                };
-                let at = format!("{key}.{}", field.key);
-                let text = self.string(field, &at)?;
-                if text.is_empty() {
-                    return self.fail(field.line, &at, "the path is empty");
+            let source = match &entry.value {
+                Value::Str(_) => Source::Cache(self.requirement(entry, &key)?),
+                Value::Table(fields) => {
+                    let mut found_source = None;
+                    for field in fields {
+                        let at = format!("{key}.{}", field.key);
+                        let source = match field.key.as_str() {
+                            "path" => {
+                                let text = self.string(field, &at)?;
+                                if text.is_empty() {
+                                    return self.fail(field.line, &at, "the path is empty");
+                                }
+                                Source::Path(text)
+                            }
+                            "version" => Source::Cache(self.requirement(field, &at)?),
+                            "zip" => return self.fail(field.line, &at, "zip dependencies are gone: put the zip in the package cache with `mote pkg add <file>`, then `mote add <name>`"),
+                            _ => return self.fail(field.line, &at, "unknown key: only `path` and `version` are read"),
+                        };
+                        if found_source.replace(source).is_some() {
+                            return self.fail(field.line, &key, "give `path` or `version`, not both");
+                        }
+                    }
+                    let Some(source) = found_source else { return self.fail(entry.line, &key, "needs `path` or `version`") };
+                    source
                 }
-                if source == Source::Zip && !text.ends_with(".zip") {
-                    return self.fail(field.line, &at, format!("`{text}` is not a `.zip` file"));
-                }
-                if found_source.replace((source, text)).is_some() {
-                    return self.fail(field.line, &key, "give `path` or `zip`, not both");
-                }
-            }
-            let Some((source, path)) = found_source else { return self.fail(entry.line, &key, "needs `path` or `zip`") };
-            found.push(Dependency { name: entry.key.clone(), source, path, line: entry.line });
+                other => return self.fail(entry.line, &key, format!("expected a version or a table with `path`, found {}", other.kind())),
+            };
+            found.push(Dependency { name: entry.key.clone(), source, line: entry.line });
         }
         Ok(found)
     }
@@ -232,16 +322,19 @@ impl Manifest {
         let reader = Reader { file };
         let root = toml::parse(text).or_else(|syntax| reader.fail(syntax.line, "", syntax.message))?;
         let mut manifest = None;
+        let mut opt_level = None;
         let mut dependencies = Vec::new();
         for entry in &root {
             let Value::Table(table) = &entry.value else { return reader.fail(entry.line, &entry.key, format!("expected a table, found {}", entry.value.kind())) };
             match entry.key.as_str() {
                 "package" => manifest = Some(reader.package(table, entry.line)?),
+                "build" => opt_level = reader.build(table)?,
                 "dependencies" => dependencies = reader.dependencies(table)?,
                 other => return reader.fail(entry.line, other, "unknown table"),
             }
         }
         let Some(mut manifest) = manifest else { return reader.fail(1, "package", "missing") };
+        manifest.opt_level = opt_level;
         manifest.dependencies = dependencies;
         Ok(manifest)
     }
@@ -276,7 +369,7 @@ mod tests {
 
     #[test]
     fn manifest_reads_every_field() {
-        let text = "[package]\nname = \"pane\"\nversion = \"1.2.3\"\nmote = \"0.2.0\"\nentry = \"src/lib.mote\"\ndescription = \"Windows\"\nlicense = \"MIT\"\nauthors = [\"Ada\", \"Bo\"]\n\n[dependencies]\nwire = { path = \"../wire\" }\ntile = { path = \"tile\" }\nnav = { zip = \"deps/nav-1.0.0.zip\" }\n";
+        let text = "[package]\nname = \"pane\"\nversion = \"1.2.3\"\nmote = \"0.2.0\"\nentry = \"src/lib.mote\"\ndescription = \"Windows\"\nlicense = \"MIT\"\nauthors = [\"Ada\", \"Bo\"]\n\n[dependencies]\nwire = { path = \"../wire\" }\ntile = { path = \"tile\" }\nnav = \"1.0\"\ngrid = { version = \"=2.0.1\" }\n";
         let manifest = Manifest::parse("mote.toml", text).unwrap();
         assert_eq!(manifest.name, "pane");
         assert_eq!(manifest.version, Version { major: 1, minor: 2, patch: 3 });
@@ -285,7 +378,15 @@ mod tests {
         assert_eq!(manifest.description.as_deref(), Some("Windows"));
         assert_eq!(manifest.license.as_deref(), Some("MIT"));
         assert_eq!(manifest.authors, ["Ada", "Bo"]);
-        assert_eq!(manifest.dependencies, [Dependency { name: "wire".into(), source: Source::Path, path: "../wire".into(), line: 11 }, Dependency { name: "tile".into(), source: Source::Path, path: "tile".into(), line: 12 }, Dependency { name: "nav".into(), source: Source::Zip, path: "deps/nav-1.0.0.zip".into(), line: 13 }]);
+        assert_eq!(
+            manifest.dependencies,
+            [
+                Dependency { name: "wire".into(), source: Source::Path("../wire".into()), line: 11 },
+                Dependency { name: "tile".into(), source: Source::Path("tile".into()), line: 12 },
+                Dependency { name: "nav".into(), source: Source::Cache("1.0".parse().unwrap()), line: 13 },
+                Dependency { name: "grid".into(), source: Source::Cache("=2.0.1".parse().unwrap()), line: 14 },
+            ]
+        );
         assert_eq!(manifest.name_line, 2);
     }
 
@@ -297,6 +398,7 @@ mod tests {
         assert_eq!(manifest.description, None);
         assert_eq!(manifest.license, None);
         assert_eq!(manifest.authors, Vec::<String>::new());
+        assert_eq!(manifest.opt_level, None);
         assert_eq!(manifest.dependencies, Vec::new());
     }
 
@@ -326,14 +428,14 @@ mod tests {
         assert_eq!(error(""), "mote.toml:1: `package`: missing");
         assert_eq!(error("[package]\nversion = \"1.0.0\"\n"), "mote.toml:1: `package.name`: missing");
         assert_eq!(error("[package]\nname = \"a\"\n"), "mote.toml:1: `package.version`: missing");
-        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = {{}}\n")), "mote.toml:5: `dependencies.wire`: needs `path` or `zip`");
+        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = {{}}\n")), "mote.toml:5: `dependencies.wire`: needs `path` or `version`");
     }
 
     #[test]
     fn manifest_unknown_keys_and_tables_are_errors() {
         assert_eq!(error(&format!("{MINIMAL}edition = \"2026\"\n")), "mote.toml:4: `package.edition`: unknown key");
         assert_eq!(error(&format!("{MINIMAL}[run]\n")), "mote.toml:4: `run`: unknown table");
-        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = {{ path = \"w\", git = \"x\" }}\n")), "mote.toml:5: `dependencies.wire.git`: unknown key: only `path` and `zip` are read");
+        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = {{ path = \"w\", git = \"x\" }}\n")), "mote.toml:5: `dependencies.wire.git`: unknown key: only `path` and `version` are read");
     }
 
     #[test]
@@ -341,7 +443,7 @@ mod tests {
         assert_eq!(error(&format!("{MINIMAL}authors = \"Ada\"\n")), "mote.toml:4: `package.authors`: expected an array, found a string");
         assert_eq!(error(&format!("{MINIMAL}authors = [1]\n")), "mote.toml:4: `package.authors`: expected strings, found an integer");
         assert_eq!(error("package = 1\n"), "mote.toml:1: `package`: expected a table, found an integer");
-        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = \"1.0.0\"\n")), "mote.toml:5: `dependencies.wire`: expected a table with `path` or `zip`, found a string");
+        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = 1\n")), "mote.toml:5: `dependencies.wire`: expected a version or a table with `path`, found an integer");
     }
 
     #[test]
@@ -356,10 +458,35 @@ mod tests {
     }
 
     #[test]
-    fn manifest_a_zip_dependency_is_a_zip_file_and_not_also_a_path() {
-        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = {{ zip = \"deps/wire.tar\" }}\n")), "mote.toml:5: `dependencies.wire.zip`: `deps/wire.tar` is not a `.zip` file");
-        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = {{ path = \"w\", zip = \"w.zip\" }}\n")), "mote.toml:5: `dependencies.wire`: give `path` or `zip`, not both");
-        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = {{ zip = \"\" }}\n")), "mote.toml:5: `dependencies.wire.zip`: the path is empty");
+    fn manifest_a_zip_dependency_is_an_error_and_a_path_is_not_also_a_version() {
+        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = {{ zip = \"deps/wire.zip\" }}\n")), "mote.toml:5: `dependencies.wire.zip`: zip dependencies are gone: put the zip in the package cache with `mote pkg add <file>`, then `mote add <name>`");
+        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = {{ path = \"w\", version = \"1.0\" }}\n")), "mote.toml:5: `dependencies.wire`: give `path` or `version`, not both");
+        assert_eq!(error(&format!("{MINIMAL}[dependencies]\nwire = \"1.x\"\n")), "mote.toml:5: `dependencies.wire`: `1.x` is not a version requirement: expected `1.2.3`, `^1.2`, or `=1.2.3`");
+    }
+
+    #[test]
+    fn manifest_requirements_accept_up_to_the_next_breaking_version() {
+        let accepts = |requirement: &str, version: &str| requirement.parse::<Requirement>().unwrap().matches(&version.parse().unwrap());
+        assert!(accepts("1.2.3", "1.2.3") && accepts("^1.2.3", "1.9.0") && !accepts("1.2.3", "2.0.0") && !accepts("1.2.3", "1.2.2"));
+        assert!(accepts("0.2.3", "0.2.9") && !accepts("0.2.3", "0.3.0"));
+        assert!(accepts("0.0.3", "0.0.3") && !accepts("0.0.3", "0.0.4"));
+        assert!(accepts("1", "1.7.0") && accepts("0", "0.9.0") && !accepts("0", "1.0.0"));
+        assert!(accepts("0.0", "0.0.7") && !accepts("0.0", "0.1.0"));
+        assert!(accepts("=1.2.3", "1.2.3") && !accepts("=1.2.3", "1.2.4"));
+        assert!("=1.2".parse::<Requirement>().is_err() && "1.2.3.4".parse::<Requirement>().is_err() && "".parse::<Requirement>().is_err());
+        assert_eq!(["1.2.3", "^1.2", "=0.1.0", "2"].map(|text| text.parse::<Requirement>().unwrap().to_string()), ["^1.2.3", "^1.2", "=0.1.0", "^2"]);
+    }
+
+    #[test]
+    fn manifest_reads_build_opt_level_and_rejects_bad_values() {
+        for level in ["none", "speed", "size"] {
+            let text = format!("{MINIMAL}[build]\nopt_level = \"{level}\"\n");
+            let manifest = Manifest::parse("mote.toml", &text).unwrap();
+            assert_eq!(manifest.opt_level.as_deref(), Some(level));
+        }
+        assert_eq!(error(&format!("{MINIMAL}[build]\nopt_level = \"fast\"\n")), "mote.toml:5: `build.opt_level`: `fast` is not an optimization level: expected `none`, `speed`, or `size`");
+        assert_eq!(error(&format!("{MINIMAL}[build]\nopt_level = 1\n")), "mote.toml:5: `build.opt_level`: expected a string, found an integer");
+        assert_eq!(error(&format!("{MINIMAL}[build]\nunknown = true\n")), "mote.toml:5: `build.unknown`: unknown key");
     }
 
     #[test]

@@ -67,6 +67,20 @@ impl Lowering<'_, '_, '_> {
                 self.set(inst.dest, Some(int));
                 Ok(())
             }
+            ("num_ctz" | "num_clz" | "num_popcnt", [x]) => {
+                let Some(Some(Num::Int { bits, signed })) = self.number_in(self.ty_of(x)).map(|ty| class(self.env.program, ty)).transpose()? else {
+                    return Err(CompileError::internal("a bit-scan operation on this type"));
+                };
+                let v = self.num_operand(x, Num::Int { bits, signed })?;
+                let raw = match name {
+                    "num_ctz" => self.b.ins().ctz(v),
+                    "num_clz" => self.b.ins().clz(v),
+                    _ => self.b.ins().popcnt(v),
+                };
+                let res = if bits < 64 { self.b.ins().uextend(types::I64, raw) } else { raw };
+                self.set(inst.dest, Some(res));
+                Ok(())
+            }
             (_, _) if name.starts_with("math_") => self.math(&name["math_".len()..], inst, args),
             (_, _) if name.starts_with("num_") => {
                 let (rule, op) = name["num_".len()..].split_once('_').ok_or_else(|| internal("a number intrinsic with no rule"))?;

@@ -1,0 +1,71 @@
+// Explicit OS threads, main-thread affinity, and structured OS thread scopes.
+
+pub struct ThreadConfig {
+    pub name: String? = null
+    pub stack_size: Int? = null
+}
+
+pub fn available_parallelism() -> Int {
+    return @__thread_available_parallelism()
+}
+
+pub fn start<T>(work: Send fn() -> T) -> Thread<T> {
+    return @__thread_spawn(work)
+}
+
+pub fn start_with<T>(config: ThreadConfig, work: Send fn() -> T) -> Result<Thread<T>, StdError> {
+    if let Some(sz) = config.stack_size {
+        if sz <= 0 {
+            return Err(StdError.new(ErrorKind.InvalidData, "stack_size must be positive"))
+        }
+    }
+    let stack_size = config.stack_size ?? 0
+    return Ok(@__thread_spawn_with(config.name, stack_size, work))
+}
+
+pub fn current_id() -> UInt64 {
+    return @__thread_current_id()
+}
+
+pub fn is_main() -> Bool {
+    return @__thread_is_main()
+}
+
+pub fn yield_now() {
+    @__thread_yield()
+}
+
+pub fn sleep(ms: Int) {
+    @__sleep(ms)
+}
+
+extend<T> Thread<T> {
+    pub fn join(self) -> Result<T, StdError> {
+        return @__thread_join(self)
+    }
+
+    pub fn is_finished(self) -> Bool {
+        return @__thread_is_finished(self)
+    }
+}
+
+pub class ThreadScope {
+    var joiners: List<fn() -> Null> = []
+
+    pub fn start<T>(var self, work: Send fn() -> T) -> Thread<T> {
+        let handle = @__thread_spawn(work)
+        self.joiners.push(|| {
+            let _ = handle.join()
+        })
+        return handle
+    }
+}
+
+pub fn scoped<R>(body: fn(var ThreadScope) -> R) -> R {
+    var s = ThreadScope()
+    let result = body(s)
+    for joiner in s.joiners {
+        joiner()
+    }
+    return result
+}

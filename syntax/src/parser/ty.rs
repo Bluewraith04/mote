@@ -69,9 +69,12 @@ impl Parser<'_> {
         let start = self.start();
         match self.peek() {
             T::Ident(name) => {
-                if name == self.words.send && self.peek_at(1) == T::OpenParen {
+                if name == self.words.dyn_kw && matches!(self.peek_at(1), T::Ident(_) | T::OpenParen) {
+                    return self.dyn_ty(start);
+                }
+                if name == self.words.send && self.peek_at(1) == T::Fn {
                     self.bump();
-                    return self.paren_ty(start, true);
+                    return self.fn_ty(start, true);
                 }
                 let path = self.path();
                 if self.at(T::Lt) {
@@ -91,7 +94,9 @@ impl Parser<'_> {
                 self.bump();
                 self.type_node(TypeKind::SelfType, start)
             }
-            T::OpenParen => self.paren_ty(start, false),
+            T::Fn => self.fn_ty(start, false),
+            T::OpenParen => self.paren_ty(start),
+            T::Extern => self.extern_fn_ty(start),
             T::OpenBracket => {
                 self.bump();
                 let (element, len) = self.free(|p| {
@@ -153,7 +158,9 @@ impl Parser<'_> {
             T::At => self.at_builtin_looks_like_expr(),
             T::OpenBracket => self.bracket_arg_looks_like_expr(),
             T::OpenParen => self.paren_arg_looks_like_expr(),
-            T::Ident(name) if name == self.words.send && self.peek_at(1) == T::OpenParen => false,
+            T::Ident(name) if name == self.words.dyn_kw && matches!(self.peek_at(1), T::Ident(_) | T::OpenParen) => false,
+            T::Ident(name) if name == self.words.send && self.peek_at(1) == T::Fn => false,
+            T::Fn => false,
             T::Ident(_) | T::SelfUpper => self.path_arg_looks_like_expr(),
             _ => false,
         }
@@ -233,9 +240,6 @@ impl Parser<'_> {
                     depth -= 1;
                     if depth <= 0 {
                         i += 1;
-                        if self.peek_at(i) == T::Arrow {
-                            return false;
-                        }
                         return has_expr_token || Self::is_expr_arg_binop(self.peek_at(i));
                     }
                 }
@@ -393,30 +397,91 @@ impl Parser<'_> {
         )
     }
 
-    fn paren_ty(&mut self, start: u32, send: bool) -> Id<Type> {
+    fn paren_ty(&mut self, start: u32) -> Id<Type> {
         if !self.expect(T::OpenParen) {
             return self.error_type();
         }
-        let (elements, trailing) = self.list_flagged(T::CloseParen, |p| {
-            let is_var = p.eat(T::Var);
-            (is_var, p.ty())
-        });
-        if self.eat(T::Arrow) {
-            let ret = self.ty();
-            let params = elements.into_iter().map(|(is_var, ty)| FnTypeParam { is_var, ty }).collect();
-            return self.type_node(TypeKind::Function { send, params, ret }, start);
-        }
-        if send {
-            self.unexpected("`->`");
-        }
-        if let Some(&(_, ty)) = elements.iter().find(|(is_var, _)| *is_var) {
-            let span = self.ast.types[ty].span;
-            self.error("`var` belongs to a function type's parameters", span);
-        }
-        let mut types: Vec<Id<Type>> = elements.into_iter().map(|(_, ty)| ty).collect();
+        let (mut types, trailing) = self.list_flagged(T::CloseParen, |p| p.ty());
         if types.len() == 1 && !trailing {
             return self.type_node(TypeKind::Paren(types.remove(0)), start);
         }
         self.type_node(TypeKind::Tuple(types), start)
+    }
+
+    fn fn_ty(&mut self, start: u32, send: bool) -> Id<Type> {
+        self.bump();
+        if !self.expect(T::OpenParen) {
+            return self.error_type();
+        }
+        let (elements, _) = self.list_flagged(T::CloseParen, |p| {
+            let is_var = p.eat(T::Var);
+            (is_var, p.ty())
+        });
+        let ret = if self.eat(T::Arrow) {
+            self.ty()
+        } else {
+            self.type_node(TypeKind::Tuple(Vec::new()), start)
+        };
+        let params = elements.into_iter().map(|(is_var, ty)| FnTypeParam { is_var, ty }).collect();
+        self.type_node(TypeKind::Function { send, extern_c: false, params, ret }, start)
+    }
+
+    fn extern_fn_ty(&mut self, start: u32) -> Id<Type> {
+        self.bump();
+        match self.peek() {
+            T::String(abi) if abi == self.words.c_abi => {
+                self.bump();
+            }
+            _ => {
+                self.unexpected("`\"C\"`");
+            }
+        }
+        self.expect(T::Fn);
+        if !self.expect(T::OpenParen) {
+            return self.error_type();
+        }
+        let (elements, _) = self.list_flagged(T::CloseParen, |p| {
+            let is_var = p.eat(T::Var);
+            (is_var, p.ty())
+        });
+        let ret = if self.eat(T::Arrow) {
+            self.ty()
+        } else {
+            self.type_node(TypeKind::Tuple(Vec::new()), start)
+        };
+        let params = elements.into_iter().map(|(is_var, ty)| FnTypeParam { is_var, ty }).collect();
+        self.type_node(TypeKind::Function { send: false, extern_c: true, params, ret }, start)
+    }
+
+    fn dyn_ty(&mut self, start: u32) -> Id<Type> {
+        self.bump();
+        if self.eat(T::OpenParen) {
+            let mut trait_target = None;
+            let mut send = false;
+            loop {
+                let path = self.path();
+                let args = if self.at(T::Lt) { self.generic_args() } else { Vec::new() };
+                if path.segments.len() == 1 && path.segments[0].name == self.words.send && args.is_empty() {
+                    send = true;
+                } else if trait_target.is_none() {
+                    trait_target = Some((path, args));
+                } else {
+                    self.error("expected at most one trait in `dyn (...)`", path.span);
+                }
+                if !self.eat(T::Plus) {
+                    break;
+                }
+            }
+            self.expect(T::CloseParen);
+            let Some((path, args)) = trait_target else {
+                let span = self.span_from(start);
+                self.error("expected a trait in `dyn (...)`", span);
+                return self.error_type();
+            };
+            return self.type_node(TypeKind::TraitObj { path, args, send }, start);
+        }
+        let path = self.path();
+        let args = if self.at(T::Lt) { self.generic_args() } else { Vec::new() };
+        self.type_node(TypeKind::TraitObj { path, args, send: false }, start)
     }
 }

@@ -122,12 +122,31 @@ impl Show<'_> {
                         _ => self.write(out, held, at.add(8), top),
                     }
                 }
+                (Kind::TraitObj, _) => {
+                    let vtable = read(at, 8) as usize;
+                    if vtable == 0 {
+                        out.push_str("null");
+                        return;
+                    }
+                    let header = read(vtable as *const u8, 8);
+                    let held = TypeId::from_raw(header as u32);
+                    let boxed = (header >> 32) != 0;
+                    if boxed || self.table.pair_payload(held) == PairPayload::Boxed {
+                        self.write(out, held, (read(at.add(8), 8) as usize + BOX_VALUE_OFFSET as usize) as *const u8, top);
+                    } else {
+                        self.write(out, held, at.add(8), top);
+                    }
+                }
                 _ => self.object(out, ty, read(at, 8) as usize, top),
             }
         }
     }
 
     unsafe fn scalar(&self, out: &mut String, scalar: Scalar, shown: &Shown, at: *const u8) {
+        if scalar == Scalar::V128 {
+            out.push_str("<v128>");
+            return;
+        }
         // SAFETY: the caller's promise.
         let bits = unsafe { read(at, scalar.size()) };
         match (scalar, shown) {

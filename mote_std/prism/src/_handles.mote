@@ -1,0 +1,55 @@
+// The kinds of native handle a `Device` tracks, and how each is freed.
+
+import {
+    prism_bind_group_free,
+    prism_bind_group_layout_free,
+    prism_buffer_free,
+    prism_compute_pipeline_free,
+    prism_encoder_free,
+    prism_render_pipeline_free,
+    prism_sampler_free,
+    prism_shader_free,
+    prism_surface_free,
+    prism_texture_free,
+} from ._lib
+
+pub const KIND_BUFFER: Int = 1
+pub const KIND_SHADER: Int = 2
+pub const KIND_LAYOUT: Int = 3
+pub const KIND_GROUP: Int = 4
+pub const KIND_PIPELINE: Int = 5
+pub const KIND_ENCODER: Int = 6
+pub const KIND_TEXTURE: Int = 7
+pub const KIND_RENDER_PIPELINE: Int = 8
+pub const KIND_SAMPLER: Int = 9
+pub const KIND_SURFACE: Int = 10
+
+pub struct TrackedHandle {
+    pub kind: Int
+    pub handle: Int
+}
+
+/// Frees the native handle with the function of its kind.
+pub fn free_tracked(item: TrackedHandle) {
+    if item.kind == KIND_BUFFER {
+        let _ = prism_buffer_free(item.handle)
+    } else if item.kind == KIND_SHADER {
+        let _ = prism_shader_free(item.handle)
+    } else if item.kind == KIND_LAYOUT {
+        let _ = prism_bind_group_layout_free(item.handle)
+    } else if item.kind == KIND_GROUP {
+        let _ = prism_bind_group_free(item.handle)
+    } else if item.kind == KIND_PIPELINE {
+        let _ = prism_compute_pipeline_free(item.handle)
+    } else if item.kind == KIND_ENCODER {
+        let _ = prism_encoder_free(item.handle)
+    } else if item.kind == KIND_TEXTURE {
+        let _ = prism_texture_free(item.handle)
+    } else if item.kind == KIND_RENDER_PIPELINE {
+        let _ = prism_render_pipeline_free(item.handle)
+    } else if item.kind == KIND_SAMPLER {
+        let _ = prism_sampler_free(item.handle)
+    } else if item.kind == KIND_SURFACE {
+        let _ = prism_surface_free(item.handle)
+    }
+}

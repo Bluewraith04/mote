@@ -1,0 +1,15 @@
+start
+test "f32x4 arithmetic fma min max select sum"
+passed
+test "f64x2 array and pointer load store"
+passed
+test "i32x4 and i64x2 integer vectors"
+passed
+test "i16x8 and i8x16 dynamic lane extract replace"
+passed
+test "simd div neg sqrt bitwise comparisons and to_array"
+passed
+test "simd load_buffer and store_buffer across all vector types"
+passed
+test "simd bulk f32 and f64 array ops with tail"
+passed

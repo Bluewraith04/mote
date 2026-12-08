@@ -88,13 +88,13 @@ test "a mistake in the statement is an error that names it" {
 
 test "a transaction commits on Ok and rolls back on Err" {
     let db = people()
-    let kept = db.transaction(|tx: Database| -> Result<Int, Error> {
+    let kept = db.transaction(|tx: Database| -> Result<Int, StdError> {
         return tx.execute("INSERT INTO person (name) VALUES ('kept')")
     })
     assert_eq(kept!, 1)
-    let lost = db.transaction(|tx: Database| -> Result<Int, Error> {
+    let lost = db.transaction(|tx: Database| -> Result<Int, StdError> {
         tx.execute("INSERT INTO person (name) VALUES ('lost')")?
-        return Err(Error.new(ErrorKind.Other, "stop"))
+        return Err(StdError.new(ErrorKind.Other, "stop"))
     })
     assert(lost.is_err(), "error passes through")
     let rows = db.query("SELECT name FROM person")!
@@ -154,7 +154,7 @@ test "tasks share one database" {
 
 test "many rows come back in order" {
     let db = people()
-    db.transaction(|tx: Database| -> Result<Int, Error> {
+    db.transaction(|tx: Database| -> Result<Int, StdError> {
         for n in 0..500 {
             tx.execute("INSERT INTO person (name, age) VALUES (?, ?)", [Value.Text("n${n}"), Value.Integer(n)])?
         }

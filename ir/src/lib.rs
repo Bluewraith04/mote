@@ -15,7 +15,7 @@ mod verify;
 
 pub use builder::FunctionBuilder;
 pub use facts::{analyze, Allocation, Facts, FunctionFacts};
-pub use ir::{Block, BlockId, Callee, Const, Entry, EntryKind, FrameSlot, FuncId, Function, FunctionKind, Inst, Module, Op, Operand, Reg, RegId, Terminator};
+pub use ir::{Block, BlockId, Callee, Const, Entry, EntryKind, FrameSlot, FuncId, Function, FunctionKind, Inst, Module, Op, Operand, Reg, RegId, Terminator, Vtable, VtableKey};
 pub use lower::{lower, Lowered, Unsupported};
 pub use opt::optimize;
 pub use print::{print_function, print_module};

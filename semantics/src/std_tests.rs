@@ -149,11 +149,11 @@ fn tasks_and_sync_have_their_methods() {
 #[test]
 fn a_spawn_block_captures_numbers_text_and_handles_and_no_collection_that_can_change() {
     let head = "class Frozen { n: Int }\nclass Cell { var n: Int }\nstruct P { x: Int }\nstruct Q { c: Frozen }\nenum Fine {\n A(Int)\n B(String)\n}\nenum Mixed {\n A(Int)\n B(List<Int>)\n}\n";
-    let ok = "fn f(a: Int, b: Float, c: Bool, d: String, e: [Int], g: [String; 2], h: [[Int]], i: Frozen, k: P, l: Q, m: (Int, String), n: Int | String, o: Int?, p: Result<Int, Error>, q: Fine, r: Sender<Int>, s: Receiver<Int>, t: Task<Int>, u: Mutex<List<Int>>, v: Once<Int>, w: AtomicInt, x: AtomicBool, y: PortEnd) {\n spawn { let z = (a, b, c, d, e, g, h, i, k, l, m) }\n spawn { let z = (n, o, p, q, r, s, t, u, v, w, x, y) }\n}";
+    let ok = "fn f(a: Int, b: Float, c: Bool, d: String, e: [Int], g: [String; 2], h: [[Int]], i: Frozen, k: P, l: Q, m: (Int, String), n: Int | String, o: Int?, p: Result<Int, StdError>, q: Fine, r: Sender<Int>, s: Receiver<Int>, t: Task<Int>, u: Mutex<List<Int>>, v: Once<Int>, w: AtomicInt, x: AtomicBool, y: PortEnd) {\n spawn { let z = (a, b, c, d, e, g, h, i, k, l, m) }\n spawn { let z = (n, o, p, q, r, s, t, u, v, w, x, y) }\n}";
     assert_eq!(run(&format!("{head}{ok}")), Vec::<String>::new());
-    let bad = "fn f<T>(a: Cell, b: [Frozen], c: Mixed, d: List<Int>, e: Map<String, Int>, f: Set<Int>, g: Stream<Int>, h: Pointer<Int>, i: T, j: () -> Int) {\n spawn { let z = a }\n spawn { let z = b }\n spawn { let z = c }\n spawn { let z = d }\n spawn { let z = e }\n spawn { let z = f }\n spawn { let z = g }\n spawn { let z = h }\n spawn { let z = i }\n spawn { let z = j }\n}";
+    let bad = "fn f<T>(a: Cell, b: [Frozen], c: Mixed, d: List<Int>, e: Map<String, Int>, f: Set<Int>, g: Stream<Int>, h: Pointer<Int>, i: T, j: fn() -> Int) {\n spawn { let z = a }\n spawn { let z = b }\n spawn { let z = c }\n spawn { let z = d }\n spawn { let z = e }\n spawn { let z = f }\n spawn { let z = g }\n spawn { let z = h }\n spawn { let z = i }\n spawn { let z = j }\n}";
     let errors = run(&format!("{head}{bad}"));
-    let names = ["Cell", "[Frozen]", "Mixed", "List<Int>", "Map<String, Int>", "Set<Int>", "Stream<Int>", "Pointer<Int>", "T", "() -> Int"];
+    let names = ["Cell", "[Frozen]", "Mixed", "List<Int>", "Map<String, Int>", "Set<Int>", "Stream<Int>", "Pointer<Int>", "T", "fn() -> Int"];
     let letters = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
     let expected: Vec<String> = letters.iter().zip(names).enumerate().map(|(index, (letter, name))| format!("main:{} `{letter}` is not Sendable: {name}", 14 + index)).collect();
     assert_eq!(errors, expected);
@@ -199,7 +199,7 @@ fn a_destructured_global_assigns_only_its_own_names() {
 
 #[test]
 fn a_with_in_a_generic_function_reaches_the_close_of_the_resource() {
-    let compiled = compile("import { Closeable } from std.traits\nclass File {\n pub fn close(self) -> Result<Null, Error> { return Ok(null) }\n}\nfn hold<T: Closeable>(x: T) {\n with r = x { }\n}\nfn main() {\n hold(File {})\n}");
+    let compiled = compile("import { Closeable } from std.traits\nclass File {\n pub fn close(self) -> Result<Null, StdError> { return Ok(null) }\n}\nfn hold<T: Closeable>(x: T) {\n with r = x { }\n}\nfn main() {\n hold(File {})\n}");
     assert_eq!(compiled.errors, Vec::<String>::new());
     let names: Vec<&str> = compiled.program.order.iter().map(|instance| compiled.interner.resolve(compiled.program.defs[instance.def].name)).collect();
     assert!(names.contains(&"close"), "{names:?}");
@@ -286,7 +286,7 @@ fn f(dyn_xs: [Int], fixed_xs: [Int; 3], dyn_mask: [Bool], fixed_mask: [Bool; 3],
     assert_eq!(run(ok), Vec::<String>::new());
 
     let bad = "import { select, zip, zip_with, concat, flatten, sort } from std.array
-fn f(m: [Bool; 2], a: [Int; 3], b: [Int], strs: [String; 2], fns: [() -> Int]) {
+fn f(m: [Bool; 2], a: [Int; 3], b: [Int], strs: [String; 2], fns: [fn() -> Int]) {
     let x = select(m, a, a)
     let y = zip(a, b)
     let z = zip_with(a, b, |p, q| p)
@@ -395,8 +395,8 @@ fn bad() {
     let bad_fn_adapt = "fn takes_var(var m: MutSpan<Int>) {}
 fn takes_val(m: MutSpan<Int>) {}
 fn bad() {
-    let f1: ([Int]) -> Null = takes_var
-    let f2: ([Int]) -> Null = takes_val
+    let f1: fn([Int]) -> Null = takes_var
+    let f2: fn([Int]) -> Null = takes_val
 }";
     assert_eq!(run(bad_fn_adapt).len(), 2);
 

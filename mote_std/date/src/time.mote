@@ -21,7 +21,7 @@ pub struct TimeOfDay: (Eq, Ord, Display) {
     }
 
     /// `HH:MM:SS`.
-    pub fn parse(text: String) -> Result<TimeOfDay, Error> {
+    pub fn parse(text: String) -> Result<TimeOfDay, StdError> {
         let parts = text.split(":")
         if parts.len() != 3 { return Err(bad("a time", text)) }
         let hour = digits(parts.get(0), 2, "an hour")?

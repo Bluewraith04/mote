@@ -1,0 +1,428 @@
+// GPU device wrapper, tracked resource lifetimes, and resource factory methods.
+
+import std.mem.Buffer
+import std.traits.Closeable
+import { last_error } from ._errors
+import {
+    KIND_BUFFER,
+    KIND_ENCODER,
+    KIND_GROUP,
+    KIND_LAYOUT,
+    KIND_PIPELINE,
+    KIND_RENDER_PIPELINE,
+    KIND_SAMPLER,
+    KIND_SHADER,
+    KIND_TEXTURE,
+    TrackedHandle,
+    free_tracked,
+} from ._handles
+import { RenderPipelineConfigC } from ._wire
+import {
+    prism_bind_group_create,
+    prism_bind_group_create_ex,
+    prism_bind_group_free,
+    prism_bind_group_layout_create,
+    prism_bind_group_layout_free,
+    prism_buffer_create,
+    prism_buffer_free,
+    prism_compute_pipeline_create,
+    prism_compute_pipeline_free,
+    prism_device_adapter_name,
+    prism_device_create,
+    prism_device_free,
+    prism_device_poll,
+    prism_encoder_create,
+    prism_encoder_free,
+    prism_render_pipeline_create,
+    prism_render_pipeline_create_ex,
+    prism_render_pipeline_free,
+    prism_sampler_create,
+    prism_sampler_free,
+    prism_shader_create,
+    prism_shader_free,
+    prism_surface_free,
+    prism_texture_create,
+    prism_texture_create_ex,
+    prism_texture_free,
+} from ._lib
+import { BindGroup, BindGroupLayout, BufferBinding, ResourceBinding } from .bind
+import {
+    GpuBuffer,
+    USAGE_COPY_DST,
+    USAGE_COPY_SRC,
+    USAGE_INDEX,
+    USAGE_STORAGE,
+    USAGE_UNIFORM,
+    USAGE_VERTEX,
+} from .buffer
+import { ShaderSpec } from .builder
+import { CommandEncoder } from .encoder
+import { ComputePipeline, ShaderModule } from .pipeline
+import {
+    ADDRESS_CLAMP,
+    FILTER_LINEAR,
+    FILTER_NEAREST,
+    FORMAT_DEPTH32F,
+    FORMAT_RGBA8,
+    RenderPipeline,
+    RenderPipelineDesc,
+    Sampler,
+    TEX_BINDING,
+    TEX_COPY_DST,
+    TEX_COPY_SRC,
+    TEX_DIM_2D,
+    TEX_RENDER,
+    Texture,
+} from .render
+import { BindEntryDesc } from .schema
+import { assert_prism_flat } from .types
+
+/// Owns a `wgpu::Device` + `wgpu::Queue` and tracks resources created on it.
+pub class Device: (Closeable) {
+    handle: Int
+    closed: AtomicBool
+    tracked: Mutex<List<TrackedHandle>>
+
+    pub fn create() -> Result<Device, StdError> {
+        let h = prism_device_create()
+        if h == 0 {
+            return Err(last_error("prism_device_create failed"))
+        }
+        let empty: List<TrackedHandle> = List.new()
+        return Ok(Device { handle: h, closed: AtomicBool.new(false), tracked: Mutex(empty) })
+    }
+
+    fn track(self, kind: Int, handle: Int) {
+        self.tracked.lock(|var xs| {
+            xs.push(TrackedHandle { kind: kind, handle: handle })
+        })
+    }
+
+    pub fn adapter_name(self) -> String {
+        if self.closed.load() { return "" }
+        let buf = Buffer<UInt8>.alloc(512)
+        let len = prism_device_adapter_name(self.handle, buf.as_ptr(), buf.len())
+        var out = ""
+        if len > 0 {
+            let cap = if len < buf.len() { len } else { buf.len() }
+            var bytes: [UInt8] = [0; cap]
+            var p = buf.as_ptr()
+            var i = 0
+            while i < cap {
+                bytes[i] = p[i]
+                i += 1
+            }
+            out = String.from_bytes(bytes) ?? ""
+        }
+        let _ = buf.close()
+        return out
+    }
+
+    pub fn buffer<T>(self, count: Int, usage: Int) -> Result<GpuBuffer<T>, StdError> {
+        assert_prism_flat<T>()
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let elem_sz = @size_of(T)
+        let byte_size = count * elem_sz
+        let alloc_bytes = if byte_size < 16 { 16 } else { byte_size }
+        let h = prism_buffer_create(self.handle, alloc_bytes, usage)
+        if h == 0 { return Err(last_error("prism_buffer_create failed")) }
+        self.track(KIND_BUFFER, h)
+        return Ok(GpuBuffer<T>.from_raw(h, self.handle, count, byte_size))
+    }
+
+    pub fn buffer_from_array<T>(self, src: [T], usage: Int) -> Result<GpuBuffer<T>, StdError> {
+        let buf = self.buffer<T>(src.len(), usage)?
+        buf.upload_array(src)?
+        return Ok(buf)
+    }
+
+    pub fn buffer_from_mem<T>(self, src: Buffer<T>, usage: Int) -> Result<GpuBuffer<T>, StdError> {
+        let buf = self.buffer<T>(src.len(), usage)?
+        buf.upload_buffer(src)?
+        return Ok(buf)
+    }
+
+    /// Creates a uniform buffer initialized with a single flat value `T`.
+    pub fn uniform<T>(self, value: T) -> Result<GpuBuffer<T>, StdError> {
+        return self.buffer_from_array<T>([value], USAGE_UNIFORM | USAGE_COPY_DST)
+    }
+
+    /// Creates a read/write storage buffer initialized from `[T]`.
+    pub fn storage<T>(self, src: [T]) -> Result<GpuBuffer<T>, StdError> {
+        return self.buffer_from_array<T>(src, USAGE_STORAGE | USAGE_COPY_DST | USAGE_COPY_SRC)
+    }
+
+    /// Creates a read/write storage buffer initialized from `std.mem.Buffer<T>`.
+    pub fn storage_from_mem<T>(self, src: Buffer<T>) -> Result<GpuBuffer<T>, StdError> {
+        return self.buffer_from_mem<T>(src, USAGE_STORAGE | USAGE_COPY_DST | USAGE_COPY_SRC)
+    }
+
+    /// Creates an empty read/write storage buffer of `count` elements.
+    pub fn storage_empty<T>(self, count: Int) -> Result<GpuBuffer<T>, StdError> {
+        return self.buffer<T>(count, USAGE_STORAGE | USAGE_COPY_SRC | USAGE_COPY_DST)
+    }
+
+    pub fn shader_wgsl(self, wgsl: String) -> Result<ShaderModule, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let h = prism_shader_create(self.handle, wgsl.bytes())
+        if h == 0 { return Err(last_error("prism_shader_create failed")) }
+        self.track(KIND_SHADER, h)
+        return Ok(ShaderModule.from_raw(h))
+    }
+
+    pub fn shader(self, spec: ShaderSpec) -> Result<ShaderModule, StdError> {
+        return self.shader_wgsl(spec.to_wgsl())
+    }
+
+    pub fn bind_group_layout(self, entries: List<BindEntryDesc>) -> Result<BindGroupLayout, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let n = entries.len()
+        var bindings: [Int] = [0; n]
+        var kinds: [Int] = [0; n]
+        var i = 0
+        while i < n {
+            let e = entries[i]
+            bindings[i] = e.binding
+            kinds[i] = e.kind
+            i += 1
+        }
+        let h = prism_bind_group_layout_create(self.handle, bindings, kinds)
+        if h == 0 { return Err(last_error("prism_bind_group_layout_create failed")) }
+        self.track(KIND_LAYOUT, h)
+        return Ok(BindGroupLayout.from_raw(h))
+    }
+
+    pub fn bind_group(self, layout: BindGroupLayout, entries: List<BufferBinding>) -> Result<BindGroup, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let n = entries.len()
+        var bindings: [Int] = [0; n]
+        var buffers: [Int] = [0; n]
+        var offsets: [Int] = [0; n]
+        var sizes: [Int] = [0; n]
+        var i = 0
+        while i < n {
+            let e = entries[i]
+            bindings[i] = e.binding
+            buffers[i] = e.buffer_handle
+            offsets[i] = e.offset
+            sizes[i] = e.size
+            i += 1
+        }
+        let h = prism_bind_group_create(self.handle, layout.raw(), bindings, buffers, offsets, sizes)
+        if h == 0 { return Err(last_error("prism_bind_group_create failed")) }
+        self.track(KIND_GROUP, h)
+        return Ok(BindGroup.from_raw(h))
+    }
+
+    pub fn bind_group_ex(self, layout: BindGroupLayout, entries: List<ResourceBinding>) -> Result<BindGroup, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let n = entries.len()
+        var bindings: [Int] = [0; n]
+        var kinds: [Int] = [0; n]
+        var handles: [Int] = [0; n]
+        var offsets: [Int] = [0; n]
+        var sizes: [Int] = [0; n]
+        var i = 0
+        while i < n {
+            let e = entries[i]
+            bindings[i] = e.binding
+            kinds[i] = e.kind
+            handles[i] = e.handle
+            offsets[i] = e.offset
+            sizes[i] = e.size
+            i += 1
+        }
+        let h = prism_bind_group_create_ex(self.handle, layout.raw(), bindings, kinds, handles, offsets, sizes)
+        if h == 0 { return Err(last_error("prism_bind_group_create_ex failed")) }
+        self.track(KIND_GROUP, h)
+        return Ok(BindGroup.from_raw(h))
+    }
+
+    pub fn compute_pipeline(self, layout: BindGroupLayout, shader: ShaderModule, entry: String = "main") -> Result<ComputePipeline, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let h = prism_compute_pipeline_create(self.handle, layout.raw(), shader.raw(), entry.bytes())
+        if h == 0 { return Err(last_error("prism_compute_pipeline_create failed")) }
+        self.track(KIND_PIPELINE, h)
+        return Ok(ComputePipeline.from_raw(h))
+    }
+
+    /// Creates a compute pipeline with an auto-derived bind group layout (`layout: None`).
+    pub fn compute_pipeline_auto(self, shader: ShaderModule, entry: String = "main") -> Result<ComputePipeline, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let h = prism_compute_pipeline_create(self.handle, 0, shader.raw(), entry.bytes())
+        if h == 0 { return Err(last_error("prism_compute_pipeline_create failed")) }
+        self.track(KIND_PIPELINE, h)
+        return Ok(ComputePipeline.from_raw(h))
+    }
+
+    /// Creates a vertex buffer initialized from `[V]`.
+    pub fn vertex_buffer<V>(self, src: [V]) -> Result<GpuBuffer<V>, StdError> {
+        return self.buffer_from_array<V>(src, USAGE_VERTEX | USAGE_COPY_DST)
+    }
+
+    /// Creates a `UInt32` index buffer initialized from `[UInt32]`.
+    pub fn index_buffer(self, src: [UInt32]) -> Result<GpuBuffer<UInt32>, StdError> {
+        return self.buffer_from_array<UInt32>(src, USAGE_INDEX | USAGE_COPY_DST)
+    }
+
+    /// Creates a `UInt16` index buffer initialized from `[UInt16]`.
+    pub fn index_buffer_u16(self, src: [UInt16]) -> Result<GpuBuffer<UInt16>, StdError> {
+        return self.buffer_from_array<UInt16>(src, USAGE_INDEX | USAGE_COPY_DST)
+    }
+
+    /// Creates a `width` x `height` RGBA8 texture usable as a render target and readback source.
+    pub fn render_target(self, width: Int, height: Int) -> Result<Texture, StdError> {
+        return self.texture(width, height, TEX_RENDER | TEX_BINDING | TEX_COPY_SRC | TEX_COPY_DST)
+    }
+
+    pub fn texture(self, width: Int, height: Int, usage: Int) -> Result<Texture, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let h = prism_texture_create(self.handle, width, height, FORMAT_RGBA8, usage)
+        if h == 0 { return Err(last_error("prism_texture_create failed")) }
+        self.track(KIND_TEXTURE, h)
+        return Ok(Texture.from_raw(h, self.handle, width, height))
+    }
+
+    /// Creates a texture with explicit dimensions, mip levels, MSAA sample count, and format.
+    pub fn texture_ex(
+        self,
+        width: Int,
+        height: Int,
+        depth_or_layers: Int = 1,
+        mip_levels: Int = 1,
+        sample_count: Int = 1,
+        dim: Int = TEX_DIM_2D,
+        format: Int = FORMAT_RGBA8,
+        usage: Int = TEX_RENDER | TEX_BINDING | TEX_COPY_SRC | TEX_COPY_DST,
+    ) -> Result<Texture, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let h = prism_texture_create_ex(self.handle, width, height, depth_or_layers, mip_levels, sample_count, dim, format, usage)
+        if h == 0 { return Err(last_error("prism_texture_create_ex failed")) }
+        self.track(KIND_TEXTURE, h)
+        return Ok(Texture.from_raw(h, self.handle, width, height))
+    }
+
+    /// Creates a multisampled render target texture (default 4x MSAA).
+    pub fn msaa_target(self, width: Int, height: Int, samples: Int = 4, format: Int = FORMAT_RGBA8) -> Result<Texture, StdError> {
+        return self.texture_ex(width, height, 1, 1, samples, TEX_DIM_2D, format, TEX_RENDER)
+    }
+
+    /// Creates a depth attachment texture of size `width` x `height`.
+    pub fn depth_texture(self, width: Int, height: Int, format: Int = FORMAT_DEPTH32F) -> Result<Texture, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let h = prism_texture_create(self.handle, width, height, format, TEX_RENDER | TEX_BINDING)
+        if h == 0 { return Err(last_error("prism_texture_create failed")) }
+        self.track(KIND_TEXTURE, h)
+        return Ok(Texture.from_raw(h, self.handle, width, height))
+    }
+
+    /// Creates a texture sampler with explicit filter, address, and optional compare modes.
+    pub fn sampler(
+        self,
+        filter_min: Int = FILTER_LINEAR,
+        filter_mag: Int = FILTER_LINEAR,
+        filter_mip: Int = FILTER_LINEAR,
+        address_u: Int = ADDRESS_CLAMP,
+        address_v: Int = ADDRESS_CLAMP,
+        address_w: Int = ADDRESS_CLAMP,
+        compare: Int = 0,
+    ) -> Result<Sampler, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let h = prism_sampler_create(self.handle, filter_min, filter_mag, filter_mip, address_u, address_v, address_w, compare)
+        if h == 0 { return Err(last_error("prism_sampler_create failed")) }
+        self.track(KIND_SAMPLER, h)
+        return Ok(Sampler.from_raw(h))
+    }
+
+    pub fn sampler_linear(self) -> Result<Sampler, StdError> {
+        return self.sampler(FILTER_LINEAR, FILTER_LINEAR, FILTER_LINEAR)
+    }
+
+    pub fn sampler_nearest(self) -> Result<Sampler, StdError> {
+        return self.sampler(FILTER_NEAREST, FILTER_NEAREST, FILTER_NEAREST)
+    }
+
+    pub fn render_pipeline(self, desc: RenderPipelineDesc) -> Result<RenderPipeline, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let n = desc.locations.len()
+        var locations: [Int] = [0; n]
+        var formats: [Int] = [0; n]
+        var offsets: [Int] = [0; n]
+        var i = 0
+        while i < n {
+            locations[i] = desc.locations[i]
+            formats[i] = desc.formats[i]
+            offsets[i] = desc.offsets[i]
+            i += 1
+        }
+        var cfg = RenderPipelineConfigC {
+            layout: desc.layout_handle,
+            vs: desc.vertex.raw(),
+            fs: desc.fragment.raw(),
+            format: desc.format,
+            stride: desc.stride,
+            topology: desc.topology,
+            blend: desc.blend,
+            cull: desc.cull,
+            depth_format: desc.depth_format,
+            depth_write: if desc.depth_write { 1 } else { 0 },
+            depth_compare: desc.depth_compare,
+        }
+        let h = prism_render_pipeline_create_ex(
+            self.handle,
+            cfg,
+            desc.vertex_entry.bytes(),
+            desc.fragment_entry.bytes(),
+            locations,
+            formats,
+            offsets,
+        )
+        if h == 0 { return Err(last_error("prism_render_pipeline_create_ex failed")) }
+        self.track(KIND_RENDER_PIPELINE, h)
+        return Ok(RenderPipeline.from_raw(h))
+    }
+
+    pub fn encoder(self) -> Result<CommandEncoder, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let h = prism_encoder_create(self.handle)
+        if h == 0 { return Err(last_error("prism_encoder_create failed")) }
+        self.track(KIND_ENCODER, h)
+        return Ok(CommandEncoder.from_raw(h, self.handle))
+    }
+
+    pub fn wait_idle(self) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("Device is closed")) }
+        let rc = prism_device_poll(self.handle)
+        if rc < 0 { return Err(last_error("prism_device_poll failed")) }
+        return Ok(null)
+    }
+
+    pub fn track_external(self, kind: Int, handle: Int) {
+        self.track(kind, handle)
+    }
+
+    pub fn raw(self) -> Int { return self.handle }
+    pub fn is_closed(self) -> Bool { return self.closed.load() }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            self.tracked.lock(|var xs| {
+                var i = xs.len() - 1
+                while i >= 0 {
+                    free_tracked(xs[i])
+                    i -= 1
+                }
+                xs.clear()
+            })
+            if self.handle != 0 {
+                let _ = prism_device_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}
+
+/// Opens the default GPU device (hardware adapter with software fallback).
+pub fn device() -> Result<Device, StdError> {
+    return Device.create()
+}

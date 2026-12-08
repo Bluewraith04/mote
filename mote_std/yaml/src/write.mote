@@ -5,13 +5,13 @@ import call from ._call
 import yaml_print from ._lib
 
 /// The YAML text of a value.
-pub fn to_text(value: Json) -> Result<String, Error> {
+pub fn to_text(value: Json) -> Result<String, StdError> {
     let json = value.to_string().bytes()
     return call(|buffer: [UInt8]| yaml_print(json, buffer))
 }
 
 /// The YAML text of several documents, each after a `---` line.
-pub fn to_text_all(values: List<Json>) -> Result<String, Error> {
+pub fn to_text_all(values: List<Json>) -> Result<String, StdError> {
     var parts: List<String> = []
     for value in values {
         parts.push(to_text(value)?)
@@ -20,6 +20,6 @@ pub fn to_text_all(values: List<Json>) -> Result<String, Error> {
 }
 
 /// The YAML text of a `T`, as `json.encode` reads a value.
-pub fn dump<T>(value: T) -> Result<String, Error> {
+pub fn dump<T>(value: T) -> Result<String, StdError> {
     return to_text(encode_json(value)?)
 }

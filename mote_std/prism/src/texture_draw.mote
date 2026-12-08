@@ -1,0 +1,52 @@
+// One-pass draws straight into a texture.
+
+import { last_error } from ._errors
+import { prism_encoder_create } from ._lib
+import { CommandEncoder, RenderPass } from .encoder
+import { Color, PassDesc, Texture } from .render
+
+extend Texture {
+    /// Renders a single pass into `self` (optionally clearing to `clear`), submits, and waits.
+    pub fn draw(self, clear: Color?, body: fn(var RenderPass) -> Result<Null, StdError>) -> Result<Null, StdError> {
+        let h = prism_encoder_create(self.dev_raw())
+        if h == 0 { return Err(last_error("prism_encoder_create failed")) }
+        let enc = CommandEncoder.from_raw(h, self.dev_raw())
+        var pass_desc = PassDesc.to(self)
+        if let Some(c) = clear {
+            pass_desc = pass_desc.clear(c)
+        }
+        let res = enc.render_pass_with(pass_desc, body)
+        match res {
+            Err(e) => {
+                let _ = enc.close()
+                return Err(e)
+            }
+            Ok(_) => {}
+        }
+        let sub = enc.submit_and_wait()
+        let _ = enc.close()
+        return sub
+    }
+
+    /// Renders a single pass into `self` with a depth attachment, submits, and waits.
+    pub fn draw_depth(self, clear: Color?, depth: Texture, depth_clear: Float, body: fn(var RenderPass) -> Result<Null, StdError>) -> Result<Null, StdError> {
+        let h = prism_encoder_create(self.dev_raw())
+        if h == 0 { return Err(last_error("prism_encoder_create failed")) }
+        let enc = CommandEncoder.from_raw(h, self.dev_raw())
+        var pass_desc = PassDesc.to(self).depth(depth, depth_clear)
+        if let Some(c) = clear {
+            pass_desc = pass_desc.clear(c)
+        }
+        let res = enc.render_pass_with(pass_desc, body)
+        match res {
+            Err(e) => {
+                let _ = enc.close()
+                return Err(e)
+            }
+            Ok(_) => {}
+        }
+        let sub = enc.submit_and_wait()
+        let _ = enc.close()
+        return sub
+    }
+}

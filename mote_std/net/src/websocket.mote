@@ -22,7 +22,7 @@ pub class WebSocket {
     /// Limits each read and write to `ms` milliseconds; a negative time waits for ever.
     pub fn set_timeout(self, ms: Int) { self.reader.wire.set_timeout(ms) }
 
-    fn send_frame(var self, opcode: Int, payload: [UInt8]) -> Result<Null, Error> {
+    fn send_frame(var self, opcode: Int, payload: [UInt8]) -> Result<Null, StdError> {
         var frame: List<UInt8> = []
         frame.push((128 + opcode) as UInt8)
         let mask = if self.client { 128 } else { 0 }
@@ -56,21 +56,21 @@ pub class WebSocket {
     }
 
     /// Sends a text message.
-    pub fn send_text(var self, text: String) -> Result<Null, Error> { return self.send_frame(1, text.bytes()) }
+    pub fn send_text(var self, text: String) -> Result<Null, StdError> { return self.send_frame(1, text.bytes()) }
 
     /// Sends a binary message.
-    pub fn send_binary(var self, bytes: [UInt8]) -> Result<Null, Error> { return self.send_frame(2, bytes) }
+    pub fn send_binary(var self, bytes: [UInt8]) -> Result<Null, StdError> { return self.send_frame(2, bytes) }
 
     /// Sends a ping with up to 125 bytes; the peer answers with a pong that `recv` skips.
-    pub fn ping(var self, bytes: [UInt8]) -> Result<Null, Error> { return self.send_frame(9, bytes) }
+    pub fn ping(var self, bytes: [UInt8]) -> Result<Null, StdError> { return self.send_frame(9, bytes) }
 
     /// Sends the close frame with a code (1000 is normal) and a reason, and closes the stream.
-    pub fn close(var self, code: Int, reason: String) -> Result<Null, Error> {
+    pub fn close(var self, code: Int, reason: String) -> Result<Null, StdError> {
         var payload: List<UInt8> = [(code / 256) as UInt8, (code % 256) as UInt8]
         for byte in reason.bytes() {
             payload.push(byte)
         }
-        var sent: Result<Null, Error> = Ok(null)
+        var sent: Result<Null, StdError> = Ok(null)
         if !self.closing {
             self.closing = true
             sent = self.send_frame(8, payload.to_array())
@@ -79,13 +79,13 @@ pub class WebSocket {
         return sent
     }
 
-    fn fail(var self, code: Int, text: String) -> Error {
+    fn fail(var self, code: Int, text: String) -> StdError {
         self.close(code, text)
-        return Error.new(ErrorKind.InvalidData, "websocket: ${text}")
+        return StdError.new(ErrorKind.InvalidData, "websocket: ${text}")
     }
 
     /// The next message, or null once the peer has closed; pings are answered and pongs skipped.
-    pub fn recv(var self) -> Result<Message?, Error> {
+    pub fn recv(var self) -> Result<Message?, StdError> {
         var data: List<UInt8> = []
         var text = false
         var started = false

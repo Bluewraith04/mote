@@ -41,6 +41,13 @@ impl Lowering<'_> {
                 (Callee::Value(self.expr(*value)), vars)
             }
             TreeCallee::TraitMethod { .. } => return self.unsupported(span, "trait method call"),
+            TreeCallee::TraitObjMethod { trait_def, method, method_index, .. } => {
+                let mut vars = self.var_positions(*method);
+                if !vars.is_empty() {
+                    vars[0] = false;
+                }
+                (Callee::TraitObjMethod { trait_def: *trait_def, method: *method, method_index: *method_index }, vars)
+            }
         };
         let order: Vec<usize> = match self.body.arg_order.get(&id) {
             Some(order) => order.iter().map(|&position| position as usize).collect(),

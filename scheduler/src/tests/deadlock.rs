@@ -27,7 +27,7 @@ fn deadlock_all_tasks_parked_with_nothing_to_wake_them_is_reported_with_what_eac
 
 #[test]
 fn deadlock_tasks_waiting_for_a_stack_are_reported() {
-    for config in [Config { spawn_slots: 1, ..quick(2) }, Config { spawn_slots: 1, ..Config::seeded(5) }] {
+    for config in [Config { spawn_slots: 1, ..quick(2) }, Config { spawn_slots: 1, ..quick(1) }] {
         let report = Scheduler::new(config)
             .unwrap()
             .run(|| {
@@ -55,8 +55,8 @@ fn deadlock_the_report_prints_one_line_for_each_task() {
 }
 
 #[test]
-fn deadlock_is_found_with_one_worker_many_workers_and_a_seed() {
-    for config in [quick(1), quick(4), Config::seeded(3)] {
+fn deadlock_is_found_with_one_worker_and_many_workers() {
+    for config in [quick(1), quick(4)] {
         let report = Scheduler::new(config).unwrap().run(stuck_program).unwrap_err();
         assert_eq!(report.tasks.len(), 3);
     }

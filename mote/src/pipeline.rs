@@ -4,7 +4,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use mote_base::{render, Diagnostic, DiagnosticSink, Interner, SourceMap};
-use mote_ir::{lower, optimize, verify, Module};
+#[cfg(debug_assertions)]
+use mote_ir::verify;
+use mote_ir::{lower, optimize, Module};
 use mote_packages::{build, core_packages, default_home, host_triple, linked_libraries, standard, LinkedLibraries, PackageModules, Packages, Version};
 use mote_semantics::{analyze, check, instantiate, DefId, DefKind, GenericArg, Instance, ModuleId, Program, Resolved, TyKind};
 
@@ -96,6 +98,7 @@ impl Pipeline {
     pub fn build(dir: &Path, target: Target, options: &Options) -> Result<Pipeline, Failure> {
         let home = options.home.clone().or_else(default_home);
         let packages = Packages::load(dir, standard(options.std.as_deref(), options.home.as_deref()).map_err(line_error)?, home.as_deref()).map_err(line_error)?;
+        packages.resolved.write(dir).map_err(|message| Failure { messages: vec![format!("error: {message}\n")] })?;
         let core = core_packages(options.core.as_deref(), options.home.as_deref()).map_err(line_error)?;
         let packages = packages.with_core(core, target != Target::Run).map_err(line_error)?;
         let toolchain = toolchain();
@@ -126,9 +129,13 @@ impl Pipeline {
         }
         stop_on_errors(&sink, &map)?;
         let mut module = lowered.module;
+        #[cfg(debug_assertions)]
         internal(&module, &program, &interner)?;
         if options.optimize {
             optimize(&mut module, &mut program, &mut interner);
+        }
+        #[cfg(debug_assertions)]
+        if options.optimize {
             internal(&module, &program, &interner)?;
         }
         let warnings = printed(&sink, &map);
@@ -137,6 +144,7 @@ impl Pipeline {
 }
 
 /// A malformed program is a fault of the compiler, not of the source.
+#[cfg(debug_assertions)]
 fn internal(module: &Module, program: &Program, interner: &Interner) -> Result<(), Failure> {
     let problems = verify(module, program, interner);
     if problems.is_empty() {
@@ -161,6 +169,18 @@ fn error_text(program: &Program, interner: &Interner, main: DefId) -> Option<Ins
     let error = args[1].as_type()?;
     if matches!(program.types.kind(error), TyKind::Adt { def, .. } if program.std.error == Some(*def)) {
         return None;
+    }
+    if matches!(program.types.kind(error), TyKind::TraitObj { .. }) {
+        let err_mod = program.modules.iter().find(|(_, module)| module.path.iter().map(|&part| interner.resolve(part)).eq(["std", "error"])).map(|(id, _)| id)?;
+        if let Some(Resolved::Def(def)) = program.modules[err_mod].scope.get(&interner.get("format_error")?) {
+            return Some(Instance { def: *def, args: Vec::new() });
+        }
+    }
+    if let Some(to_string) = interner.get("to_string")
+        && let Some((method, m_args)) = program.resolve_method(error, to_string)
+        && program.defs[method].function().is_some_and(|f| f.receiver == mote_semantics::Receiver::Read && f.params.is_empty() && f.ret == mote_semantics::TyId::STRING)
+    {
+        return Some(Instance { def: method, args: m_args });
     }
     let reflect = program.modules.iter().find(|(_, module)| module.path.iter().map(|&part| interner.resolve(part)).eq(["std", "reflect"])).map(|(id, _)| id)?;
     match program.modules[reflect].scope.get(&interner.get("debug_text")?) {

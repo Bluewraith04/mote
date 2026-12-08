@@ -1,23 +1,31 @@
 // Task and the functions that wait on tasks.
 
+pub fn start<T>(work: Send fn() -> T) -> Task<T> {
+    return @__spawn_call(work)
+}
+
+pub fn set_workers(count: Int) -> Bool {
+    return @__task_set_workers(count)
+}
+
 pub fn sleep(ms: Int) {
     @__sleep(ms)
 }
 
 extend<T> Task<T> {
-    pub fn await(self) -> Result<T, Error> { return @__task_await(self) }
-    pub fn await_timeout(self, ms: Int) -> Result<T, Error>? { return @__task_await_timeout(self, ms) }
+    pub fn await(self) -> Result<T, StdError> { return @__task_await(self) }
+    pub fn await_timeout(self, ms: Int) -> Result<T, StdError>? { return @__task_await_timeout(self, ms) }
     pub fn cancel(self) { @__task_cancel(self) }
     pub fn is_ready(self) -> Bool { return @__task_is_ready(self) }
 }
 
-pub fn await_all<T>(tasks: List<Task<T>>) -> List<Result<T, Error>> {
-    var results: List<Result<T, Error>> = []
+pub fn await_all<T>(tasks: List<Task<T>>) -> List<Result<T, StdError>> {
+    var results: List<Result<T, StdError>> = []
     for task in tasks { results.push(task.await()) }
     return results
 }
 
-pub fn with_timeout<T>(ms: Int, work: Send () -> T) -> Result<T, Error>? {
+pub fn with_timeout<T>(ms: Int, work: Send fn() -> T) -> Result<T, StdError>? {
     let task = @__spawn_call(work)
     let done = task.await_timeout(ms)
     if done == null { task.cancel() }

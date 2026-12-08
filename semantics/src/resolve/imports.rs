@@ -6,6 +6,7 @@ use mote_syntax::{Import, ItemKind};
 
 use crate::cx::Cx;
 use crate::defs::{ModuleId, Resolved};
+use crate::ide::RefTarget;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Visit {
@@ -21,7 +22,26 @@ struct Walk {
     order: Vec<usize>,
 }
 
-type Edges = Vec<Vec<(Id<ast::Item>, usize)>>;
+type Edges = Vec<Vec<(Id<ast::Item>, usize, bool)>>;
+
+fn can_reach(adj: &[Vec<usize>], start: usize, goal: usize) -> bool {
+    let mut visited = vec![false; adj.len()];
+    let mut stack = vec![start];
+    while let Some(cur) = stack.pop() {
+        if !visited[cur] {
+            visited[cur] = true;
+            for &next in &adj[cur] {
+                if next == goal {
+                    return true;
+                }
+                if !visited[next] {
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    false
+}
 
 impl Cx<'_> {
     /// Fills each module's scope and exports from its imports; a cycle is reported and its closing import skipped.
@@ -38,15 +58,47 @@ impl Cx<'_> {
         }
     }
 
-    fn import_edges(&self) -> Edges {
-        (0..self.ids.len())
+    fn import_edges(&mut self) -> Edges {
+        let base_adj: Vec<Vec<usize>> = (0..self.ids.len())
             .map(|index| {
                 let ast = self.ast(self.ids[index]);
                 ast.root
                     .iter()
                     .filter(|&&item| matches!(ast[item].kind, ItemKind::Import(_)))
-                    .filter_map(|&item| self.imports[index].get(&item).map(|&target| (item, target)))
+                    .filter_map(|&item| {
+                        let target = self.imports[index].get(&item)?;
+                        target.module.or(target.parent.map(|(p, _)| p))
+                    })
                     .collect()
+            })
+            .collect();
+        (0..self.ids.len())
+            .map(|index| {
+                let ast = self.ast(self.ids[index]);
+                let mut list = Vec::new();
+                for &item in &ast.root {
+                    if !matches!(ast[item].kind, ItemKind::Import(_)) {
+                        continue;
+                    }
+                    let Some(&target) = self.imports[index].get(&item) else { continue };
+                    match (target.module, target.parent) {
+                        (Some(m), None) => list.push((item, m, false)),
+                        (None, Some((p, _))) => list.push((item, p, false)),
+                        (Some(m), Some((p, _))) => {
+                            if p == index || can_reach(&base_adj, p, index) {
+                                self.skip_parent.insert((index, item));
+                                list.push((item, m, false));
+                            } else {
+                                list.push((item, p, true));
+                                if m != p {
+                                    list.push((item, m, false));
+                                }
+                            }
+                        }
+                        (None, None) => {}
+                    }
+                }
+                list
             })
             .collect()
     }
@@ -54,16 +106,20 @@ impl Cx<'_> {
     fn visit(&mut self, index: usize, edges: &Edges, walk: &mut Walk) {
         walk.state[index] = Visit::Open;
         walk.stack.push(index);
-        for &(item, target) in &edges[index] {
+        for &(item, target, is_optional_parent) in &edges[index] {
             match walk.state[target] {
                 Visit::New => self.visit(target, edges, walk),
                 Visit::Open => {
-                    let start = walk.stack.iter().position(|&member| member == target).expect("an open module is on the stack");
-                    let mut names: Vec<String> = walk.stack[start..].iter().map(|&member| self.module_name(self.ids[member])).collect();
-                    names.push(self.module_name(self.ids[target]));
-                    let span = self.ast(self.ids[index])[item].span;
-                    self.error(span, format!("circular import {}", names.join(" -> ")));
-                    self.cut.insert((index, item));
+                    if is_optional_parent {
+                        self.skip_parent.insert((index, item));
+                    } else {
+                        let start = walk.stack.iter().position(|&member| member == target).expect("an open module is on the stack");
+                        let mut names: Vec<String> = walk.stack[start..].iter().map(|&member| self.module_name(self.ids[member])).collect();
+                        names.push(self.module_name(self.ids[target]));
+                        let span = self.ast(self.ids[index])[item].span;
+                        self.error(span, format!("circular import {}", names.join(" -> ")));
+                        self.cut.insert((index, item));
+                    }
                 }
                 Visit::Done => {}
             }
@@ -84,22 +140,113 @@ impl Cx<'_> {
                 continue;
             }
             let Some(&target) = self.imports[index].get(&item_id) else { continue };
-            let target = self.ids[target];
             match import {
                 Import::Module { path, alias } => {
+                    let mut resolved_via_parent = false;
+                    if let Some((parent_idx, matched)) = target.parent
+                        && !self.skip_parent.contains(&(index, item_id))
+                        && matched < path.segments.len()
+                    {
+                        let parent_mod = self.ids[parent_idx];
+                        let mut cur = Resolved::Module(parent_mod);
+                        let mut prev_seg = path.segments[matched - 1];
+                        let mut steps = Vec::with_capacity(path.segments.len() - matched);
+                        let mut ok = true;
+                        let mut errored = false;
+                        for &seg in &path.segments[matched..] {
+                            match cur {
+                                Resolved::Module(cur_mod) => {
+                                    match self.program.modules[cur_mod].exports.get(&seg.name).copied() {
+                                        Some(next) => {
+                                            steps.push((seg.span, next));
+                                            cur = next;
+                                            prev_seg = seg;
+                                        }
+                                        None => {
+                                            ok = false;
+                                            if target.module.is_none() {
+                                                self.missing_name(cur_mod, seg);
+                                                errored = true;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                Resolved::Def(_) => {
+                                    ok = false;
+                                    if target.module.is_none() {
+                                        self.error(seg.span, format!("`{}` is not a module", self.text(prev_seg.name)));
+                                        errored = true;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        if errored {
+                            continue;
+                        }
+                        if ok {
+                            let mod_span = Span::new(path.span.start, path.segments[matched - 1].span.end);
+                            self.record_ref(mod_span, RefTarget::Module(parent_mod));
+                            for (seg_span, res) in steps {
+                                let rt = match res {
+                                    Resolved::Def(d) => RefTarget::Def(d),
+                                    Resolved::Module(m) => RefTarget::Module(m),
+                                };
+                                self.record_ref(seg_span, rt);
+                            }
+                            let final_rt = match cur {
+                                Resolved::Def(d) => RefTarget::Def(d),
+                                Resolved::Module(m) => RefTarget::Module(m),
+                            };
+                            if let Some(a) = alias {
+                                self.record_ref(a.span, final_rt);
+                            }
+                            let Some(name) = alias.or(path.segments.last().copied()) else { continue };
+                            self.bind(module, name.name, cur, name.span, item.is_pub);
+                            resolved_via_parent = true;
+                        }
+                    }
+                    if resolved_via_parent {
+                        continue;
+                    }
+                    let Some(mod_idx) = target.module else { continue };
+                    let target_mod = self.ids[mod_idx];
+                    self.record_ref(path.span, RefTarget::Module(target_mod));
                     let Some(name) = alias.or(path.segments.last().copied()) else { continue };
-                    self.bind(module, name.name, Resolved::Module(target), name.span, item.is_pub);
+                    if let Some(a) = alias {
+                        self.record_ref(a.span, RefTarget::Module(target_mod));
+                    }
+                    self.bind(module, name.name, Resolved::Module(target_mod), name.span, item.is_pub);
                 }
-                Import::Names { names, .. } => {
+                Import::Names { from, names } => {
+                    let Some(mod_idx) = target.module else { continue };
+                    let target = self.ids[mod_idx];
+                    self.record_ref(from.span, RefTarget::Module(target));
                     for entry in names {
                         let name = entry.alias.unwrap_or(entry.name);
                         match self.program.modules[target].exports.get(&entry.name.name).copied() {
-                            Some(resolved) => self.bind(module, name.name, resolved, name.span, item.is_pub),
+                            Some(resolved) => {
+                                let rt = match resolved {
+                                    Resolved::Def(d) => RefTarget::Def(d),
+                                    Resolved::Module(m) => RefTarget::Module(m),
+                                };
+                                self.record_ref(entry.name.span, rt);
+                                if let Some(a) = entry.alias {
+                                    self.record_ref(a.span, rt);
+                                }
+                                self.bind(module, name.name, resolved, name.span, item.is_pub);
+                            }
                             None => self.missing_name(target, entry.name),
                         }
                     }
                 }
-                Import::Glob { .. } => globs.push((target, item.is_pub, item.span)),
+                Import::Glob { from } => {
+                    let Some(mod_idx) = target.module else { continue };
+                    let target = self.ids[mod_idx];
+                    self.record_ref(from.span, RefTarget::Module(target));
+                    globs.push((target, item.is_pub, item.span));
+                }
             }
         }
         self.bind_globs(module, &globs);

@@ -135,8 +135,40 @@ impl Lowering<'_> {
                 };
                 self.b.value(ty, Op::Convert { conversion, operand }, span)
             }
+            Conversion::ToTraitObj => {
+                if !matches!(self.program.types.kind(from), TyKind::TraitObj { .. }) {
+                    self.register_vtable(from, ty);
+                }
+                let operand = match operand {
+                    Operand::Const(_) => self.b.value(from, Op::Copy(operand), span),
+                    reg => reg,
+                };
+                self.b.value(ty, Op::Convert { conversion: Conversion::ToTraitObj, operand }, span)
+            }
             conversion => self.b.value(ty, Op::Convert { conversion, operand }, span),
         }
+    }
+
+    fn register_vtable(&mut self, concrete: TyId, trait_obj_ty: TyId) {
+        let TyKind::TraitObj { trait_def, args, .. } = self.program.types.kind(trait_obj_ty).clone() else { return };
+        let key = crate::ir::VtableKey { concrete, trait_def, trait_args: args.clone() };
+        if self.vtable_index.contains_key(&key) {
+            return;
+        }
+        let Some(mote_semantics::DefKind::Trait(item)) = self.program.defs.get(trait_def).map(|d| &d.kind) else { return };
+        let method_defs = item.methods.clone();
+        let needs_box_for_value = method_defs
+            .iter()
+            .any(|&m| self.program.defs[m].function().is_some_and(|f| f.receiver == mote_semantics::Receiver::Write));
+        let mut methods = Vec::with_capacity(method_defs.len());
+        for m in method_defs {
+            let Some(fn_ref) = mote_semantics::resolve_trait_method(self.program, m, concrete, &args) else { return };
+            let Some(&func_id) = self.instances.get(&fn_ref) else { return };
+            methods.push(func_id);
+        }
+        let idx = self.vtables.len() as u32;
+        self.vtable_index.insert(key, idx);
+        self.vtables.push(crate::ir::Vtable { concrete, trait_def, trait_args: args, needs_box_for_value, methods });
     }
 
     fn box_into_any(&mut self, operand: Operand, from: TyId, any_ty: TyId, span: Span) -> Operand {
@@ -180,15 +212,15 @@ impl Lowering<'_> {
                 let payload = self.b.value(inner, Op::SomePayload(operand), span);
                 self.narrow(payload, inner, to, span)
             }
-            TyKind::Union(_) | TyKind::Any => self.b.value(to, Op::UnionPayload { operand, ty: to }, span),
+            TyKind::Union(_) | TyKind::Any | TyKind::TraitObj { .. } => self.b.value(to, Op::UnionPayload { operand, ty: to }, span),
             _ => operand,
         }
     }
 
-    /// Whether the type is an optional union or `Any`, which a test of one member takes apart in two steps.
+    /// Whether the type is an optional union, `Any`, or `dyn Trait`, which a test of one member takes apart in two steps.
     pub(super) fn optional_union(&self, ty: TyId, target: TyId) -> Option<TyId> {
         match self.program.types.kind(ty) {
-            TyKind::Optional(held) if *held != target && matches!(self.program.types.kind(*held), TyKind::Union(_) | TyKind::Any) => Some(*held),
+            TyKind::Optional(held) if *held != target && matches!(self.program.types.kind(*held), TyKind::Union(_) | TyKind::Any | TyKind::TraitObj { .. }) => Some(*held),
             _ => None,
         }
     }
@@ -230,7 +262,7 @@ impl Lowering<'_> {
     }
 
     /// `e?`: returns `None` or the converted `Err` from the function, else continues with the payload.
-    pub(super) fn propagate(&mut self, inner: Id<Expr>, span: Span) -> Operand {
+    pub(super) fn propagate(&mut self, id: Id<Expr>, inner: Id<Expr>, span: Span) -> Operand {
         let operand = self.expr(inner);
         let source = self.body.exprs[inner].ty;
         let (ok, fail) = (self.b.block(), self.b.block());
@@ -255,7 +287,29 @@ impl Lowering<'_> {
                     TyKind::Adt { args: wanted, .. } => wanted.get(1).and_then(mote_semantics::GenericArg::as_type).unwrap_or(err_ty),
                     _ => err_ty,
                 };
-                let error = self.fit_value(error, err_ty, target, span);
+                let error = if let Some(fn_ref) = self.body.propagate_from.get(&id).cloned() {
+                    let param_ty = self.program.defs[fn_ref.def]
+                        .function()
+                        .and_then(|f| f.params.first())
+                        .map(|p| self.program.types.subst_generic(p.ty, &fn_ref.args))
+                        .unwrap_or(err_ty);
+                    let arg = self.fit_value(error, err_ty, param_ty, span);
+                    let Some(callee) = self.function_callee(&fn_ref) else {
+                        return self.unsupported(span, "missing from conversion instance");
+                    };
+                    self.b.value(target, Op::Call { callee, args: vec![arg], outs: Vec::new() }, span)
+                } else if matches!(self.program.types.kind(target), TyKind::TraitObj { .. }) && err_ty != target {
+                    if !matches!(self.program.types.kind(err_ty), TyKind::TraitObj { .. }) {
+                        self.register_vtable(err_ty, target);
+                    }
+                    let error = match error {
+                        Operand::Const(_) => self.b.value(err_ty, Op::Copy(error), span),
+                        reg => reg,
+                    };
+                    self.b.value(target, Op::Convert { conversion: Conversion::ToTraitObj, operand: error }, span)
+                } else {
+                    self.fit_value(error, err_ty, target, span)
+                };
                 let failed = self.b.value(self.ret, Op::Variant { variant: err_index, fields: vec![error] }, span);
                 self.emit_return(Some(failed));
                 self.b.switch_to(ok);
@@ -299,7 +353,7 @@ impl Lowering<'_> {
         self.b.terminate(Terminator::Branch { condition: go, then: body, otherwise: exit });
         self.b.switch_to(body);
         let value = element_at(self, idx);
-        self.b.emit(None, Op::SetIndex { object: Operand::Reg(out), index: idx, value }, span);
+        self.b.emit(None, Op::SetIndex { object: Operand::Reg(out), index: idx, value, checked: true }, span);
         self.b.emit(Some(counter), Op::Binary { op: BinaryOp::Add, left: idx, right: Operand::Const(Const::Int(1)) }, span);
         self.b.terminate(Terminator::Jump(header));
         self.b.switch_to(exit);
@@ -312,7 +366,7 @@ impl Lowering<'_> {
             _ => return self.b.value(result_ty, Op::Unary { op, operand }, span),
         };
         self.build_fixed_array(result_ty, element, len, span, |this, idx| {
-            let item = this.b.value(element, Op::Index { object: operand, index: idx }, span);
+            let item = this.b.value(element, Op::Index { object: operand, index: idx, checked: true }, span);
             this.b.value(element, Op::Unary { op, operand: item }, span)
         })
     }
@@ -333,11 +387,11 @@ impl Lowering<'_> {
         };
         self.build_fixed_array(result_ty, out_elem, len, span, |this, idx| {
             let l = match left_elem {
-                Some(element) => this.b.value(element, Op::Index { object: left, index: idx }, span),
+                Some(element) => this.b.value(element, Op::Index { object: left, index: idx, checked: true }, span),
                 None => left,
             };
             let r = match right_elem {
-                Some(element) => this.b.value(element, Op::Index { object: right, index: idx }, span),
+                Some(element) => this.b.value(element, Op::Index { object: right, index: idx, checked: true }, span),
                 None => right,
             };
             this.b.value(out_elem, Op::Binary { op, left: l, right: r }, span)
@@ -354,9 +408,9 @@ impl Lowering<'_> {
         }
         if len <= FIXED_UNROLL {
             let join = if all { BinaryOp::And } else { BinaryOp::Or };
-            let mut acc = self.b.value(TyId::BOOL, Op::Index { object: mask, index: Operand::Const(Const::Int(0)) }, span);
+            let mut acc = self.b.value(TyId::BOOL, Op::Index { object: mask, index: Operand::Const(Const::Int(0)), checked: true }, span);
             for i in 1..len {
-                let next = self.b.value(TyId::BOOL, Op::Index { object: mask, index: Operand::Const(Const::Int(i128::from(i))) }, span);
+                let next = self.b.value(TyId::BOOL, Op::Index { object: mask, index: Operand::Const(Const::Int(i128::from(i))), checked: true }, span);
                 acc = self.b.value(TyId::BOOL, Op::Binary { op: join, left: acc, right: next }, span);
             }
             return acc;
@@ -372,7 +426,7 @@ impl Lowering<'_> {
         let go = self.b.value(TyId::BOOL, Op::Binary { op: BinaryOp::Lt, left: idx, right: Operand::Const(Const::Int(i128::from(len))) }, span);
         self.b.terminate(Terminator::Branch { condition: go, then: body, otherwise: exit });
         self.b.switch_to(body);
-        let item = self.b.value(TyId::BOOL, Op::Index { object: mask, index: idx }, span);
+        let item = self.b.value(TyId::BOOL, Op::Index { object: mask, index: idx, checked: true }, span);
         let (then, otherwise) = if all { (step, mismatch) } else { (mismatch, step) };
         self.b.terminate(Terminator::Branch { condition: item, then, otherwise });
         self.b.switch_to(mismatch);

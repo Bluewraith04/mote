@@ -95,6 +95,7 @@ impl Cx<'_> {
         let (closure, types, ret) = self.closure_parts(f, params, result, code, hint.as_ref());
         f.task_scopes = task_scopes;
         let send = hint.as_ref().is_some_and(|found| found.send);
+        let extern_c = hint.as_ref().is_some_and(|found| found.extern_c);
         if send {
             self.check_captures(f, &closure.captures, span, "a lambda");
             if !self.program.types.has_error(ret) && !self.is_sendable(ret) {
@@ -102,8 +103,33 @@ impl Cx<'_> {
                 self.error(span, message);
             }
         }
-        let ty = self.program.types.function(types, ret, send);
+        if extern_c {
+            if !closure.captures.is_empty() {
+                self.error(span, "an `extern \"C\" fn` callback cannot capture variables");
+            }
+            self.check_callback_signature(f, &types, ret, span);
+        }
+        let ty = self.program.types.function_with_abi(types, ret, send, extern_c);
         f.body.expr(ExprKind::Closure(Box::new(closure)), ty, span)
+    }
+
+    pub(super) fn check_callback_signature(&mut self, f: &FnCx, params: &[FnParam], ret: TyId, span: Span) {
+        let solved_params: Vec<FnParam> = params.iter().map(|p| FnParam { ty: self.solved(f, p.ty), is_var: p.is_var }).collect();
+        let solved_ret = self.solved(f, ret);
+        if solved_params.iter().any(|p| self.program.types.has_error(p.ty) || matches!(self.program.types.kind(p.ty), TyKind::Infer(_)))
+            || self.program.types.has_error(solved_ret)
+            || matches!(self.program.types.kind(solved_ret), TyKind::Infer(_))
+        {
+            return;
+        }
+        let sig = FnTy { params: solved_params, ret: solved_ret, send: false, extern_c: true };
+        if let Err(err) = crate::native::callback_signature(self.program, &sig) {
+            let what = match err.param {
+                Some(i) => format!("parameter {} of `extern \"C\" fn`", i + 1),
+                None => "return type of `extern \"C\" fn`".to_owned(),
+            };
+            self.error(span, format!("{what} cannot cross the C ABI: {}", self.show_ty(err.ty)));
+        }
     }
 
     /// Checks a closure's parameters and body in a new frame.

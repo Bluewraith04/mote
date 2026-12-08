@@ -9,3 +9,6 @@ $tmpDll = Join-Path $env:MOTE_LIB_OUT ".nettls.dll.$PID"
 $outDll = Join-Path $env:MOTE_LIB_OUT "nettls.dll"
 Copy-Item -Force -Path $dllSrc -Destination $tmpDll
 Move-Item -Force -Path $tmpDll -Destination $outDll
+$tmpLib = Join-Path $env:MOTE_LIB_OUT ".nettls.lib.$PID"
+Copy-Item -Force -Path (Join-Path $target "release\nettls.lib") -Destination $tmpLib
+Move-Item -Force -Path $tmpLib -Destination (Join-Path $env:MOTE_LIB_OUT "nettls.lib")

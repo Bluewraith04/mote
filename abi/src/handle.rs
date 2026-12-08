@@ -20,10 +20,12 @@ pub enum HandleKind {
     AtomicBool,
     /// The external library side of a port.
     Port,
+    /// An explicit OS thread; the payload is its result.
+    Thread,
 }
 
 impl HandleKind {
-    pub const ALL: [HandleKind; 9] = [
+    pub const ALL: [HandleKind; 10] = [
         HandleKind::Task,
         HandleKind::Sender,
         HandleKind::Receiver,
@@ -33,13 +35,14 @@ impl HandleKind {
         HandleKind::AtomicInt,
         HandleKind::AtomicBool,
         HandleKind::Port,
+        HandleKind::Thread,
     ];
 
     /// Bytes before the payload, header included; the payload starts here.
     pub fn fixed_size(self) -> u32 {
         match self {
             HandleKind::AtomicInt | HandleKind::AtomicBool | HandleKind::Port => HEADER_SIZE + WORD,
-            HandleKind::Sender | HandleKind::Receiver | HandleKind::Mutex => HEADER_SIZE + 2 * WORD,
+            HandleKind::Sender | HandleKind::Receiver | HandleKind::Mutex | HandleKind::Thread => HEADER_SIZE + 2 * WORD,
             HandleKind::Task | HandleKind::Once => HEADER_SIZE + 3 * WORD,
             HandleKind::Channel => HEADER_SIZE + 6 * WORD,
         }
@@ -49,6 +52,7 @@ impl HandleKind {
     pub fn words(self) -> &'static [(&'static str, u32)] {
         match self {
             HandleKind::Task => &[("state", 8), ("runtime", 16), ("convert", TASK_CONVERT_OFFSET)],
+            HandleKind::Thread => &[("state", 8), ("runtime", 16)],
             HandleKind::Sender | HandleKind::Receiver => &[("channel", 8), ("open", 16)],
             HandleKind::Channel => &[("senders", 8), ("receivers", 16), ("capacity", 24), ("head", 32), ("length", 40), ("waiters", 48)],
             HandleKind::Mutex => &[("owner", 8), ("waiters", 16)],
@@ -70,7 +74,7 @@ impl HandleKind {
     /// How many payload types a handle of this kind lists.
     pub fn payloads(self) -> usize {
         match self {
-            HandleKind::Task | HandleKind::Channel | HandleKind::Mutex | HandleKind::Once => 1,
+            HandleKind::Task | HandleKind::Channel | HandleKind::Mutex | HandleKind::Once | HandleKind::Thread => 1,
             _ => 0,
         }
     }
@@ -127,6 +131,7 @@ mod tests {
         let int = int(&mut table);
         let cases = [
             (HandleKind::Task, 32),
+            (HandleKind::Thread, 24),
             (HandleKind::Mutex, 24),
             (HandleKind::Once, 32),
         ];
@@ -191,7 +196,7 @@ mod tests {
     #[test]
     fn handles_every_kind_lists_the_payloads_it_takes() {
         let counts: Vec<usize> = HandleKind::ALL.iter().map(|kind| kind.payloads()).collect();
-        assert_eq!(counts, [1, 0, 0, 1, 1, 1, 0, 0, 0]);
+        assert_eq!(counts, [1, 0, 0, 1, 1, 1, 0, 0, 0, 1]);
     }
 
     #[test]

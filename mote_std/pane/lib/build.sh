@@ -1,35 +1,61 @@
 #!/usr/bin/env bash
-# Builds libpane.so and libpane.a into $MOTE_LIB_OUT from the C sources here and the vendored clay.
+# Builds libpane.so and libpane.a into $MOTE_LIB_OUT from the C sources here, vendored clay, SDL3, SDL3_ttf, and FreeType; the archive needs no system font library.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-# Raylib takes a minute to build, so builds take turns and both outputs newer than every source are kept.
 exec 9>"$MOTE_LIB_OUT/.build.lock"
 flock 9
 if [ -f "$MOTE_LIB_OUT/libpane.so" ] && [ -f "$MOTE_LIB_OUT/libpane.a" ] && [ -z "$(find "$here" -path "$MOTE_LIB_OUT" -prune -o -type f -newer "$MOTE_LIB_OUT/libpane.a" -print -quit)" ]; then exit 0; fi
+
+sdl_build="$MOTE_LIB_OUT/.sdl3-build"
+if [ ! -f "$sdl_build/sdl3/libSDL3.a" ]; then
+    cmake -S "$here/vendor/sdl3" -B "$sdl_build/sdl3" -GNinja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DSDL_SHARED=OFF -DSDL_STATIC=ON \
+        -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF \
+        -DSDL_AUDIO=OFF -DSDL_JOYSTICK=OFF -DSDL_HAPTIC=OFF \
+        -DSDL_HIDAPI=OFF -DSDL_POWER=OFF -DSDL_SENSOR=OFF \
+        -DSDL_CAMERA=OFF -DSDL_TRAY=OFF -DSDL_X11_XSCRNSAVER=OFF >/dev/null
+    cmake --build "$sdl_build/sdl3" --target SDL3-static >/dev/null
+fi
+# A vendored SDL3_ttf archive holds FreeType's objects itself.
+if [ ! -f "$sdl_build/sdl3_ttf/libSDL3_ttf.a" ] || ! grep -qx 'SDLTTF_VENDORED:BOOL=ON' "$sdl_build/sdl3_ttf/CMakeCache.txt"; then
+    rm -rf "$sdl_build/sdl3_ttf"
+    cmake -S "$here/vendor/sdl3_ttf" -B "$sdl_build/sdl3_ttf" -GNinja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DSDLTTF_SAMPLES=OFF -DSDLTTF_INSTALL=OFF -DSDLTTF_VENDORED=ON \
+        -DSDLTTF_HARFBUZZ=OFF -DSDLTTF_PLUTOSVG=OFF \
+        -DSDL3_DIR="$sdl_build/sdl3" >/dev/null
+    cmake --build "$sdl_build/sdl3_ttf" --target SDL3_ttf-static >/dev/null
+fi
+
 cache=$(mktemp -d)
 trap 'rm -rf "$cache"' EXIT
-raylib="$here/vendor/raylib/src"
-own=("$here/pane_fonts.c" "$here/pane_layout.c" "$here/pane_window.c")
-raylib_sources=("$raylib/rcore.c" "$raylib/rshapes.c" "$raylib/rtext.c" "$raylib/rtextures.c")
-own_flags=(
-    -cflags -std=gnu11 -fvisibility=hidden
+
+cflags=(-std=gnu11 -O2 -fPIC -fvisibility=hidden -I "$here" -I "$here/vendor/sdl3/include" -I "$here/vendor/sdl3_ttf/include")
+font_defs=(
     "-DPANE_FONT_SANS_PATH=\"$here/vendor/font/DejaVuSans.ttf\""
     "-DPANE_FONT_BOLD_PATH=\"$here/vendor/font/DejaVuSans-Bold.ttf\""
     "-DPANE_FONT_SERIF_PATH=\"$here/vendor/font/DejaVuSerif.ttf\""
     "-DPANE_FONT_MONO_PATH=\"$here/vendor/font/DejaVuSansMono.ttf\""
-    --
 )
-raylib_flags=(-cflags -std=gnu11 -fvisibility=hidden -w -DPLATFORM_DESKTOP -DGRAPHICS_API_OPENGL_33 -DSUPPORT_MODULE_RMODELS=0 -DSUPPORT_MODULE_RAUDIO=0 "-I$raylib" "-I$raylib/external/glfw/include" --)
-# GLFW is X11 only, and only its own file sees `_GLFW_X11`, so raylib does not call Xlib itself.
-glfw_flags=(-cflags -std=gnu11 -fvisibility=hidden -w -D_GLFW_X11 "-I$raylib" "-I$raylib/external/glfw/include" --)
-sources=("${own_flags[@]}" "${own[@]}" "${raylib_flags[@]}" "${raylib_sources[@]}" "${glfw_flags[@]}" "$raylib/rglfw.c")
-zig build-lib "${sources[@]}" --name pane -I "$here" -lc -dynamic -OReleaseFast -fPIC -fstrip --cache-dir "$cache" --global-cache-dir "$cache" -femit-bin="$cache/libpane.so" -fno-emit-h
-zig build-lib "${sources[@]}" --name pane -I "$here" -lc -static -OReleaseFast -fPIC -fstrip --cache-dir "$cache" --global-cache-dir "$cache" -femit-bin="$cache/libpane.a" -fno-emit-h
-# The archive keeps only its `pane_` symbols and the init global, so clay and raylib cannot clash with the program.
-ld -r --whole-archive "$cache/libpane.a" -o "$cache/pane.o"
+
+cc "${cflags[@]}" "${font_defs[@]}" -c "$here/pane_fonts.c" -o "$cache/pane_fonts.o"
+cc "${cflags[@]}" -c "$here/pane_layout.c" -o "$cache/pane_layout.o"
+cc "${cflags[@]}" -c "$here/pane_window.c" -o "$cache/pane_window.o"
+
+objs=("$cache/pane_fonts.o" "$cache/pane_layout.o" "$cache/pane_window.o")
+vendored=("$sdl_build/sdl3_ttf/libSDL3_ttf.a" "$sdl_build/sdl3/libSDL3.a")
+
+cc -shared "${objs[@]}" "${vendored[@]}" -lm -ldl -lpthread -o "$cache/libpane.so"
+
+# Localize non-pane symbols in the static archive so SDL3, FreeType and Clay cannot clash with the host program.
+ld -r --whole-archive "${objs[@]}" "${vendored[@]}" -o "$cache/pane.o"
 objcopy -w --keep-global-symbol='pane_*' --keep-global-symbol='mote_init_pane' --localize-symbol=mote_init "$cache/pane.o"
 ar rcs "$cache/archive.a" "$cache/pane.o"
-# Each file is renamed into place, so a build running at the same time never sees half of one.
+
 cp "$cache/libpane.so" "$MOTE_LIB_OUT/.libpane.so.$$"
 mv -f "$MOTE_LIB_OUT/.libpane.so.$$" "$MOTE_LIB_OUT/libpane.so"
 cp "$cache/archive.a" "$MOTE_LIB_OUT/.libpane.a.$$"

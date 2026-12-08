@@ -1,0 +1,94 @@
+// Offscreen 2D instanced sprite batch using `RenderSpec.vertex<V>(0).instance<I>(1)` and `UInt16` indices.
+
+import { Color, RenderSpec, Vec2f, Vec4f, device } from prism
+import { write_ppm } from .ppm
+
+struct QuadVert {
+    pos: Vec2f
+}
+
+struct SpriteInst {
+    center: Vec2f
+    half_size: Vec2f
+    color: Vec4f
+}
+
+const SHADER = "struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(
+    @location(0) pos: vec2<f32>,
+    @location(1) center: vec2<f32>,
+    @location(2) half_size: vec2<f32>,
+    @location(3) color: vec4<f32>,
+) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4<f32>(center + pos * half_size, 0.0, 1.0);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}"
+
+pub fn run(out_dir: String) -> Result<String, StdError> {
+    let quad: [QuadVert] = [
+        QuadVert { pos: Vec2f.new(-1.0, -1.0) },
+        QuadVert { pos: Vec2f.new( 1.0, -1.0) },
+        QuadVert { pos: Vec2f.new(-1.0,  1.0) },
+        QuadVert { pos: Vec2f.new( 1.0,  1.0) },
+    ]
+    let idx: [UInt16] = [0 as UInt16, 1 as UInt16, 2 as UInt16, 2 as UInt16, 1 as UInt16, 3 as UInt16]
+    var sprites: List<SpriteInst> = List.new()
+    var row = 0
+    while row < 4 {
+        var col = 0
+        while col < 4 {
+            let cx = (-0.6 + (col as Float) * 0.4) as Float32
+            let cy = (-0.6 + (row as Float) * 0.4) as Float32
+            let r = (0.25 + (col as Float) * 0.22) as Float32
+            let g = (0.25 + (row as Float) * 0.22) as Float32
+            sprites.push(SpriteInst {
+                center: Vec2f.new(cx, cy),
+                half_size: Vec2f.new(0.14, 0.14),
+                color: Vec4f.new(r, g, 0.9, 0.85),
+            })
+            col += 1
+        }
+        row += 1
+    }
+    var arr: [SpriteInst] = [sprites[0]; 16]
+    var i = 1
+    while i < 16 {
+        arr[i] = sprites[i]
+        i += 1
+    }
+    let path = "${out_dir}/sprites.ppm"
+    with dev = device()? {
+        let pipe = dev.render(
+            RenderSpec.new(SHADER)
+                .vertex<QuadVert>(0)
+                .instance<SpriteInst>(1)
+                .blend_alpha()
+        )?
+        let vb = dev.vertex_buffer(quad)?
+        let ib = dev.index_buffer_u16(idx)?
+        let inst_buf = dev.vertex_buffer(arr)?
+        let target = dev.render_target(256, 256)?
+        target.draw(Color.rgb(0.05, 0.05, 0.08), |var pass| {
+            pass.use_kernel(pipe)?
+            pass.vertices(vb, 0)?
+            pass.vertices(inst_buf, 1)?
+            pass.indices_u16(ib)?
+            return pass.draw_indexed(6, 16)
+        })?
+        let px = target.read_rgba()?
+        write_ppm(path, 256, 256, px)?
+    }
+    return Ok(path)
+}

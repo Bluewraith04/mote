@@ -11,7 +11,7 @@ use crate::resolve::Scope;
 use crate::tree::{Callee, Expr, ExprKind, FieldValue, FnRef};
 use crate::types::{BuiltinTy, ConstArg, ConstVal, GenericArg, TyId, TyKind};
 
-/// All `@__...` builtin names (without `@`) that may park the calling task.
+/// All builtin names (without `@`) that may park the calling task.
 pub const PARKING_BUILTINS: &[&str] = &[
     "__stream_next",
     "__task_await",
@@ -22,6 +22,7 @@ pub const PARKING_BUILTINS: &[&str] = &[
     "__receiver_recv_timeout",
     "__mutex_take",
     "__once_begin",
+    "thread_join",
 ];
 
 /// Every runtime intrinsic name corresponding to a `@name` or `@__name` builtin
@@ -47,6 +48,9 @@ pub const RUNTIME_INTRINSIC_NAMES: &[&str] = &[
     "float_is_infinite",
     "float_to_int",
     "num_to_string",
+    "num_ctz",
+    "num_clz",
+    "num_popcnt",
     "num_wrapping_add",
     "num_wrapping_sub",
     "num_wrapping_mul",
@@ -103,7 +107,10 @@ pub const RUNTIME_INTRINSIC_NAMES: &[&str] = &[
     "string_from_bytes",
     // lists & runtime helpers
     "list_new",
+    "list_with_capacity",
     "list_len",
+    "list_capacity",
+    "list_reserve",
     "list_push",
     "list_pop",
     "list_get",
@@ -171,6 +178,16 @@ pub const RUNTIME_INTRINSIC_NAMES: &[&str] = &[
     "task_view",
     "task_value",
     "sleep",
+    "task_set_workers",
+    // threads
+    "thread_spawn",
+    "thread_spawn_with",
+    "thread_join",
+    "thread_is_finished",
+    "thread_yield",
+    "thread_current_id",
+    "thread_is_main",
+    "thread_available_parallelism",
     // channels
     "channel_new",
     "sender_send",
@@ -215,6 +232,37 @@ pub const RUNTIME_INTRINSIC_NAMES: &[&str] = &[
     "ptr_copy",
     "ptr_zero",
     "ptr_cast",
+    // simd (v128)
+    "simd_splat",
+    "simd_load_ptr",
+    "simd_store_ptr",
+    "simd_load_array",
+    "simd_store_array",
+    "simd_extract",
+    "simd_replace",
+    "simd_add",
+    "simd_sub",
+    "simd_mul",
+    "simd_div",
+    "simd_fma",
+    "simd_neg",
+    "simd_abs",
+    "simd_sqrt",
+    "simd_min",
+    "simd_max",
+    "simd_bitand",
+    "simd_bitor",
+    "simd_bitxor",
+    "simd_bitnot",
+    "simd_eq",
+    "simd_lt",
+    "simd_le",
+    "simd_gt",
+    "simd_ge",
+    "simd_select",
+    "simd_sum",
+    "simd_min_lane",
+    "simd_max_lane",
 ];
 
 /// Maps a Mote `@name` / `@__name` builtin to its IR runtime intrinsic name, if it lowers to one.
@@ -270,6 +318,7 @@ pub fn first_arg_writes(builtin: &str) -> bool {
             | "__list_pop"
             | "__list_set"
             | "__list_clear"
+            | "__list_reserve"
             | "__list_set_slice"
             | "__array_set"
             | "__stream_next"
@@ -1491,6 +1540,7 @@ impl Cx<'_> {
             "float_is_nan" | "float_is_infinite" => (1, vec![(t0, false)], TyId::BOOL, false),
             "float_to_int" => (0, vec![(TyId::FLOAT, false)], TyId::INT, false),
             "num_to_string" => (1, vec![(t0, false)], TyId::STRING, false),
+            "num_ctz" | "num_clz" | "num_popcnt" => (1, vec![(t0, false)], TyId::INT, false),
             "num_wrapping_add" | "num_wrapping_sub" | "num_wrapping_mul" | "num_saturating_add" | "num_saturating_sub" | "num_saturating_mul" => {
                 (1, vec![(t0, false), (t0, false)], t0, false)
             }
@@ -1566,9 +1616,17 @@ impl Cx<'_> {
                 let list = self.program.types.builtin(BuiltinTy::List, vec![t0]);
                 (1, vec![], list, false)
             }
-            "list_len" => {
+            "list_with_capacity" => {
+                let list = self.program.types.builtin(BuiltinTy::List, vec![t0]);
+                (1, vec![(TyId::INT, false)], list, false)
+            }
+            "list_len" | "list_capacity" => {
                 let list = self.program.types.builtin(BuiltinTy::List, vec![t0]);
                 (1, vec![(list, false)], TyId::INT, false)
+            }
+            "list_reserve" => {
+                let list = self.program.types.builtin(BuiltinTy::List, vec![t0]);
+                (1, vec![(list, true), (TyId::INT, false)], TyId::UNIT, true)
             }
             "list_push" => {
                 let list = self.program.types.builtin(BuiltinTy::List, vec![t0]);
@@ -1650,6 +1708,31 @@ impl Cx<'_> {
                 (1, vec![(task, false)], t0, false)
             }
             "sleep" => (0, vec![(TyId::INT, false)], TyId::UNIT, false),
+            "task_set_workers" => (0, vec![(TyId::INT, false)], TyId::BOOL, false),
+            "thread_spawn" => {
+                let work = self.program.types.function(vec![], t0, true);
+                let thread = self.program.types.builtin(BuiltinTy::Thread, vec![t0]);
+                (1, vec![(work, false)], thread, false)
+            }
+            "thread_spawn_with" => {
+                let opt_name = self.program.types.optional(TyId::STRING);
+                let work = self.program.types.function(vec![], t0, true);
+                let thread = self.program.types.builtin(BuiltinTy::Thread, vec![t0]);
+                (1, vec![(opt_name, false), (TyId::INT, false), (work, false)], thread, false)
+            }
+            "thread_join" => {
+                let thread = self.program.types.builtin(BuiltinTy::Thread, vec![t0]);
+                let res = result_ty(self, t0);
+                (1, vec![(thread, false)], res, false)
+            }
+            "thread_is_finished" => {
+                let thread = self.program.types.builtin(BuiltinTy::Thread, vec![t0]);
+                (1, vec![(thread, false)], TyId::BOOL, false)
+            }
+            "thread_yield" => (0, vec![], TyId::UNIT, false),
+            "thread_current_id" => (0, vec![], TyId::UINT64, false),
+            "thread_is_main" => (0, vec![], TyId::BOOL, false),
+            "thread_available_parallelism" => (0, vec![], TyId::INT, false),
             "channel_new" => {
                 let tx = self.program.types.builtin(BuiltinTy::Sender, vec![t0]);
                 let rx = self.program.types.builtin(BuiltinTy::Receiver, vec![t0]);
@@ -1812,6 +1895,31 @@ impl Cx<'_> {
                 let dst = self.program.types.builtin(BuiltinTy::Pointer, vec![t1]);
                 (2, vec![(src, false)], dst, false)
             }
+            "simd_splat" => (2, vec![(t1, false)], t0, false),
+            "simd_load_ptr" => {
+                let ptr = self.program.types.builtin(BuiltinTy::Pointer, vec![t1]);
+                (2, vec![(ptr, false), (TyId::INT, false)], t0, false)
+            }
+            "simd_store_ptr" => {
+                let ptr = self.program.types.builtin(BuiltinTy::Pointer, vec![t1]);
+                (2, vec![(ptr, false), (TyId::INT, false), (t0, false)], TyId::UNIT, false)
+            }
+            "simd_load_array" => {
+                let arr = self.program.types.array(t1);
+                (2, vec![(arr, false), (TyId::INT, false)], t0, false)
+            }
+            "simd_store_array" => {
+                let arr = self.program.types.array(t1);
+                (2, vec![(arr, true), (TyId::INT, false), (t0, false)], TyId::UNIT, false)
+            }
+            "simd_extract" => (2, vec![(t0, false), (TyId::INT, false)], t1, false),
+            "simd_replace" => (2, vec![(t0, false), (TyId::INT, false), (t1, false)], t0, false),
+            "simd_sum" | "simd_min_lane" | "simd_max_lane" => (2, vec![(t0, false)], t1, false),
+            "simd_neg" | "simd_abs" | "simd_sqrt" | "simd_bitnot" => (1, vec![(t0, false)], t0, false),
+            "simd_add" | "simd_sub" | "simd_mul" | "simd_div" | "simd_min" | "simd_max" | "simd_bitand" | "simd_bitor" | "simd_bitxor" | "simd_eq" | "simd_lt" | "simd_le" | "simd_gt" | "simd_ge" => {
+                (1, vec![(t0, false), (t0, false)], t0, false)
+            }
+            "simd_fma" | "simd_select" => (1, vec![(t0, false), (t0, false), (t0, false)], t0, false),
             _ => {
                 let _ = error_ty;
                 self.error(span, format!("unknown runtime builtin `@{rt_name}`"));
@@ -1872,7 +1980,8 @@ impl Cx<'_> {
         // Domain validation for numeric / key / sendable builtins
         let t0_solved = self.solved(f, t0);
         match rt_name {
-            "num_wrapping_add" | "num_wrapping_sub" | "num_wrapping_mul" | "num_wrapping_neg" | "num_wrapping_shl" | "num_wrapping_shr"
+            "num_ctz" | "num_clz" | "num_popcnt"
+            | "num_wrapping_add" | "num_wrapping_sub" | "num_wrapping_mul" | "num_wrapping_neg" | "num_wrapping_shl" | "num_wrapping_shr"
             | "num_checked_add" | "num_checked_sub" | "num_checked_mul" | "num_checked_neg" | "num_checked_shl" | "num_checked_shr"
             | "num_saturating_add" | "num_saturating_sub" | "num_saturating_mul" | "num_saturating_neg" | "num_saturating_shl" | "num_saturating_shr"
             | "num_overflowing_add" | "num_overflowing_sub" | "num_overflowing_mul" | "num_overflowing_neg" | "num_overflowing_shl" | "num_overflowing_shr" => {
@@ -1893,7 +2002,7 @@ impl Cx<'_> {
             "hash_of" | "key_eq" => {
                 self.check_key_type(f, t0_solved, span);
             }
-            "spawn_call" | "channel_new" | "mutex_new" | "once_new" => {
+            "spawn_call" | "thread_spawn" | "thread_spawn_with" | "channel_new" | "mutex_new" | "once_new" => {
                 if let Some(reason) = self.not_sendable(t0_solved) {
                     self.error(span, format!("`{}` cannot cross tasks: {reason}", self.show_ty(t0_solved)));
                 }

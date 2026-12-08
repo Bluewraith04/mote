@@ -10,9 +10,10 @@ use crate::tree::{Body, Callee, Expr, ExprKind, ForKind, StmtKind};
 use crate::types::BuiltinTy;
 use crate::walk::{reach, search, Reach};
 
-const PARKING: [(BuiltinTy, &str); 9] = [
+const PARKING: [(BuiltinTy, &str); 10] = [
     (BuiltinTy::Task, "await"),
     (BuiltinTy::Task, "await_timeout"),
+    (BuiltinTy::Thread, "join"),
     (BuiltinTy::Sender, "send"),
     (BuiltinTy::Receiver, "recv"),
     (BuiltinTy::Receiver, "recv_timeout"),

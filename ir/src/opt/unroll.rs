@@ -2,7 +2,7 @@
 //!
 //! The loop is peeled: the copies follow one another and the last one jumps back to the original loop, so the result is right for any count and the count only says how many copies are worth making.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use mote_semantics::BinaryOp;
 
@@ -11,10 +11,16 @@ use crate::ir::{Block, BlockId, Const, Function, Op, Operand, RegId, Terminator}
 use crate::uses::writes;
 
 /// The most iterations a loop has and is still unrolled.
-const MAX_TRIPS: i128 = 32;
+const MAX_TRIPS: i128 = 16;
 
 /// The most instructions the copies of a loop add up to.
-const MAX_INSTS: usize = 4096;
+const MAX_INSTS: usize = 256;
+
+/// The most blocks a loop body has and is still unrolled.
+const MAX_LOOP_BLOCKS: usize = 8;
+
+/// A function with at least this many instructions is not grown further by unrolling.
+const MAX_FUNC_INSTS: usize = 2048;
 
 /// What `find` says about a loop worth peeling.
 struct Plan {
@@ -26,17 +32,25 @@ struct Plan {
 
 /// Peels one loop of the shape `i = s; while i < K { …; i = i + 1 }`; true when it did.
 pub(super) fn run(function: &mut Function) -> bool {
+    let total_insts: usize = function.blocks.iter().map(|(_, block)| block.insts.len()).sum();
+    if total_insts >= MAX_FUNC_INSTS {
+        return false;
+    }
+    let count = function.blocks.len();
     let ids: Vec<BlockId> = function.blocks.iter().map(|(id, _)| id).collect();
-    let mut succs: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
-    let mut preds: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
+    let mut succs: Vec<Vec<BlockId>> = vec![Vec::new(); count];
+    let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); count];
     for &id in &ids {
         for target in function.blocks[id].term.targets() {
-            succs.entry(id).or_default().push(target);
-            preds.entry(target).or_default().push(id);
+            succs[id.index()].push(target);
+            preds[target.index()].push(id);
         }
     }
     for &header in &ids {
-        if let Some(plan) = find(function, &succs, &preds, header) {
+        if preds[header.index()].len() < 2 {
+            continue;
+        }
+        if let Some(plan) = find(function, &succs, &preds, header, total_insts) {
             peel(function, &plan);
             return true;
         }
@@ -45,12 +59,14 @@ pub(super) fn run(function: &mut Function) -> bool {
 }
 
 /// The blocks a walk along `edges` from `start` reaches, `start` included.
-fn reached(edges: &HashMap<BlockId, Vec<BlockId>>, start: BlockId) -> HashSet<BlockId> {
-    let mut seen = HashSet::from([start]);
+fn reached(edges: &[Vec<BlockId>], start: BlockId, count: usize) -> Vec<bool> {
+    let mut seen = vec![false; count];
+    seen[start.index()] = true;
     let mut work = vec![start];
     while let Some(block) = work.pop() {
-        for &next in edges.get(&block).into_iter().flatten() {
-            if seen.insert(next) {
+        for &next in &edges[block.index()] {
+            if !seen[next.index()] {
+                seen[next.index()] = true;
                 work.push(next);
             }
         }
@@ -58,7 +74,7 @@ fn reached(edges: &HashMap<BlockId, Vec<BlockId>>, start: BlockId) -> HashSet<Bl
     seen
 }
 
-fn find(function: &Function, succs: &HashMap<BlockId, Vec<BlockId>>, preds: &HashMap<BlockId, Vec<BlockId>>, header: BlockId) -> Option<Plan> {
+fn find(function: &Function, succs: &[Vec<BlockId>], preds: &[Vec<BlockId>], header: BlockId, total_insts: usize) -> Option<Plan> {
     let head = &function.blocks[header];
     let [test] = &head.insts[..] else { return None };
     let (Some(condition), Op::Binary { op: BinaryOp::Lt, left: Operand::Reg(counter), right: Operand::Const(Const::Int(limit)) }) = (test.dest, &test.op) else { return None };
@@ -66,17 +82,26 @@ fn find(function: &Function, succs: &HashMap<BlockId, Vec<BlockId>>, preds: &Has
     if tested != condition || condition == *counter || function.regs[*counter].cell || body == header {
         return None;
     }
-    let looping: HashSet<BlockId> = reached(succs, header).intersection(&reached(preds, header)).copied().collect();
-    if !looping.contains(&body) || looping.contains(&exit) {
+    let count = function.blocks.len();
+    let from_header = reached(succs, header, count);
+    let to_header = reached(preds, header, count);
+    let mut in_loop = vec![false; count];
+    let mut blocks = Vec::new();
+    for (id, _) in function.blocks.iter() {
+        let idx = id.index();
+        if from_header[idx] && to_header[idx] {
+            in_loop[idx] = true;
+            blocks.push(id);
+        }
+    }
+    if blocks.len() > MAX_LOOP_BLOCKS || !in_loop[body.index()] || in_loop[exit.index()] {
         return None;
     }
-    let entering: Vec<BlockId> = preds.get(&header)?.iter().copied().filter(|block| !looping.contains(block)).collect();
+    let entering: Vec<BlockId> = preds[header.index()].iter().copied().filter(|block| !in_loop[block.index()]).collect();
     let [before] = entering[..] else { return None };
-    if function.blocks[before].term != Terminator::Jump(header) || looping.iter().any(|&block| block != header && preds.get(&block).into_iter().flatten().any(|from| !looping.contains(from))) {
+    if function.blocks[before].term != Terminator::Jump(header) || blocks.iter().any(|&block| block != header && preds[block.index()].iter().any(|from| !in_loop[from.index()])) {
         return None;
     }
-    let mut blocks: Vec<BlockId> = looping.iter().copied().collect();
-    blocks.sort_by_key(|block| block.index());
     let insts = || blocks.iter().flat_map(|&block| function.blocks[block].insts.iter());
     if insts().any(|inst| matches!(inst.op, Op::Defer { .. } | Op::Undefer | Op::ScopeBegin | Op::ScopeEnd(_) | Op::Yield(_) | Op::FrameLoad(_) | Op::FrameStore { .. })) {
         return None;
@@ -88,7 +113,8 @@ fn find(function: &Function, succs: &HashMap<BlockId, Vec<BlockId>>, preds: &Has
     }
     let trips = (*limit - starts_at(function, before, *counter)?).max(0);
     let copies = trips as usize + 1;
-    (trips <= MAX_TRIPS && copies * insts().count() <= MAX_INSTS).then_some(Plan { header, before, blocks, copies })
+    let added = copies * insts().count();
+    (trips <= MAX_TRIPS && added <= MAX_INSTS && total_insts + added <= MAX_FUNC_INSTS).then_some(Plan { header, before, blocks, copies })
 }
 
 /// The constant the block last sets the counter to.

@@ -146,7 +146,7 @@ pub class Regex: (Closeable) {
     names: List<String>
 
     /// Compiles a pattern in the syntax of the Rust `regex` crate; an `Err` says what is wrong with it.
-    pub fn new(pattern: String) -> Result<Regex, Error> {
+    pub fn new(pattern: String) -> Result<Regex, StdError> {
         var error: [UInt8] = [0; 512]
         var handle = regex_new(pattern.bytes(), error)
         if handle < 0 {
@@ -156,7 +156,7 @@ pub class Regex: (Closeable) {
                 handle = regex_new(pattern.bytes(), error)
             }
             let message = String.from_bytes(error.slice(0, -handle - 1))
-            return Err(Error.new(ErrorKind.InvalidData, "regex: " + (if message == null { "bad pattern" } else { message })))
+            return Err(StdError.new(ErrorKind.InvalidData, "regex: " + (if message == null { "bad pattern" } else { message })))
         }
         let groups = regex_groups(handle)
         var names: List<String> = []
@@ -280,9 +280,9 @@ pub class Regex: (Closeable) {
         return parts
     }
 
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         let handle = self.handle.swap(0)
-        if handle == 0 { return Err(Error.new(ErrorKind.Other, "regex: already closed")) }
+        if handle == 0 { return Err(StdError.new(ErrorKind.Other, "regex: already closed")) }
         regex_free(handle)
         return Ok(null)
     }

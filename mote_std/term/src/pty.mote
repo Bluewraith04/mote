@@ -10,7 +10,7 @@ pub class Pty: (Closeable) {
     slave: Int
     live: AtomicInt
 
-    pub fn open() -> Result<Pty, Error> {
+    pub fn open() -> Result<Pty, StdError> {
         let out: [Int] = [0; 2]
         let code = term_pty(out)
         if code < 0 { return Err(failure(code, "pseudo-terminal")) }
@@ -21,7 +21,7 @@ pub class Pty: (Closeable) {
     pub fn terminal(self) -> Terminal { return Terminal.on(self.slave, self.slave) }
 
     /// Types the text at the terminal side.
-    pub fn send(self, text: String) -> Result<Null, Error> {
+    pub fn send(self, text: String) -> Result<Null, StdError> {
         let bytes = text.bytes()
         let code = term_write(self.master, bytes, bytes.len())
         if code < 0 { return Err(failure(code, "pseudo-terminal input")) }
@@ -29,24 +29,24 @@ pub class Pty: (Closeable) {
     }
 
     /// What the terminal side wrote, waiting up to `timeout_ms` for the first bytes; empty when nothing came.
-    pub fn read(self, timeout_ms: Int) -> Result<String, Error> {
+    pub fn read(self, timeout_ms: Int) -> Result<String, StdError> {
         let buffer: [UInt8] = [0; 4096]
         let got = term_read(self.master, buffer, timeout_ms)
         if got == 0 || got == END_OF_INPUT { return Ok("") }
         if got < 0 { return Err(failure(got, "pseudo-terminal output")) }
         let text = text_of(buffer.slice(0, got).to_array())
-        if text == null { return Err(Error.new(ErrorKind.InvalidData, "pseudo-terminal output: not valid UTF-8")) }
+        if text == null { return Err(StdError.new(ErrorKind.InvalidData, "pseudo-terminal output: not valid UTF-8")) }
         return Ok(text)
     }
 
     /// Gives the terminal side a size.
-    pub fn resize(self, rows: Int, cols: Int) -> Result<Null, Error> {
+    pub fn resize(self, rows: Int, cols: Int) -> Result<Null, StdError> {
         let code = term_set_size(self.master, rows, cols)
         if code < 0 { return Err(failure(code, "pseudo-terminal size")) }
         return Ok(null)
     }
 
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         if self.live.swap(0) == 0 { return Ok(null) }
         term_close(self.slave)
         term_close(self.master)

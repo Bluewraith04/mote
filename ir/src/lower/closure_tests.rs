@@ -223,7 +223,7 @@ fn a_nested_fn_that_calls_itself_reads_itself_from_a_cell_filled_after_it_exists
 #[test]
 fn a_named_function_as_a_value_is_a_closure_without_captures() {
     expect(
-        "fn double(n: Int) -> Int { return n * 2 }\nfn f() -> Int {\n let g: (Int) -> Int = double\n return g(4)\n}",
+        "fn double(n: Int) -> Int { return n * 2 }\nfn f() -> Int {\n let g: fn(Int) -> Int = double\n return g(4)\n}",
         &["f1:", "fn instance f() -> Int", "  b0:", "    r0 = closure f0 []", "    r1 = copy r0", "    r2 = call value r1(4)", "    return r2"],
     );
 }
@@ -231,7 +231,7 @@ fn a_named_function_as_a_value_is_a_closure_without_captures() {
 #[test]
 fn a_native_as_a_value_goes_through_a_function_that_calls_it() {
     expect(
-        "extern \"c\" {\n fn c_tick(n: Int)\n fn c_sqrt(x: Float) -> Float\n}\nfn f() -> Float {\n let s: (Int) -> Null = c_tick\n let g: (Float) -> Float = c_sqrt\n let h: (Float) -> Float = c_sqrt\n return g(4.0)\n}",
+        "extern \"c\" {\n fn c_tick(n: Int)\n fn c_sqrt(x: Float) -> Float\n}\nfn f() -> Float {\n let s: fn(Int) -> Null = c_tick\n let g: fn(Float) -> Float = c_sqrt\n let h: fn(Float) -> Float = c_sqrt\n return g(4.0)\n}",
         &[
             "f0:",
             "fn instance f() -> Float",
@@ -261,7 +261,7 @@ fn a_native_as_a_value_goes_through_a_function_that_calls_it() {
 #[test]
 fn a_var_argument_to_a_function_value_is_copied_in_and_the_result_written_back() {
     expect(
-        "fn bump(var n: Int) { n += 1 }\nfn f() -> Int {\n var x = 1\n let h: (var Int) -> Null = bump\n h(x)\n return x\n}",
+        "fn bump(var n: Int) { n += 1 }\nfn f() -> Int {\n var x = 1\n let h: fn(var Int) -> Null = bump\n h(x)\n return x\n}",
         &[
             "f1:",
             "fn instance f() -> Int",
@@ -281,7 +281,7 @@ fn a_var_argument_to_a_function_value_is_copied_in_and_the_result_written_back()
 #[test]
 fn a_function_fitting_a_type_by_conversion_is_wrapped() {
     expect(
-        "fn one(n: Int?) -> Int { return 1 }\nfn f() -> Int? {\n let b: (Int) -> Int? = one\n return b(1)\n}",
+        "fn one(n: Int?) -> Int { return 1 }\nfn f() -> Int? {\n let b: fn(Int) -> Int? = one\n return b(1)\n}",
         &[
             "f1:",
             "fn instance f() -> Int?",
@@ -306,7 +306,7 @@ fn a_function_fitting_a_type_by_conversion_is_wrapped() {
 #[test]
 fn a_wrapper_passes_a_var_parameter_through_and_drops_an_unwanted_result() {
     expect(
-        "fn bump(var n: Int) -> Int {\n n += 1\n return n\n}\nfn f() {\n var x = 0\n let h: (var Int) -> Null = bump\n h(x)\n}",
+        "fn bump(var n: Int) -> Int {\n n += 1\n return n\n}\nfn f() {\n var x = 0\n let h: fn(var Int) -> Null = bump\n h(x)\n}",
         &[
             "f1:",
             "fn instance f() -> Null",

@@ -37,27 +37,34 @@ pub struct Command {
 
 const STD: Flag = Flag { name: "std", value: Some("dir"), help: "Use this directory as the std instead of mote_std/std" };
 const CORE: Flag = Flag { name: "core", value: Some("dir"), help: "Use the libraries in this directory instead of mote_std" };
+const OPT: Flag = Flag { name: "opt", value: Some("level"), help: "Optimization level: none, speed, or size (default size)" };
+const RUN_OPT: Flag = Flag { name: "opt", value: Some("level"), help: "Optimization level: none, speed, or size (default none)" };
 
 const LIB: Flag = Flag { name: "lib", value: None, help: "Make a library with src/lib.mote in place of a program with src/main.mote" };
 const FILTER: Flag = Flag { name: "filter", value: Some("text"), help: "Run only the test blocks whose name contains the text" };
 const WORKERS: Flag = Flag { name: "workers", value: Some("n"), help: "Run tasks on this many threads" };
-const SEED: Flag = Flag { name: "seed", value: Some("n"), help: "Run on one thread with a virtual clock, in the order the seed gives" };
 const MAX_HEAP: Flag = Flag { name: "max-heap", value: Some("size"), help: "Limit the heap to this many bytes; K, M and G suffixes count 1024 each" };
 const MEM_STATS: Flag = Flag { name: "mem-stats", value: None, help: "Print what the heap did to standard error when the program ends" };
+const PORT: Flag = Flag { name: "port", value: Some("n"), help: "TCP port to listen on (default 3000)" };
+const DIR: Flag = Flag { name: "dir", value: Some("dir"), help: "Serve this directory instead of <home>/docs" };
+const NAME: Flag = Flag { name: "name", value: Some("name"), help: "Cache the package under this name instead of the one in its mote.toml (add only)" };
 
 /// Every command, in the order the usage lists them.
 pub const COMMANDS: &[Command] = &[
-    Command { name: "add", help: "Add a dependency: a zip file or a package directory", args: &[Arg { name: "package", required: true }], flags: &[], run: add_package },
-    Command { name: "build", help: "Link the main of a package into target/<name>", args: &[Arg { name: "dir", required: false }], flags: &[STD, CORE], run: build_package },
+    Command { name: "add", help: "Add a dependency: <name>[@<version>] from the package cache, or a package directory", args: &[Arg { name: "package", required: true }], flags: &[], run: add_package },
+    Command { name: "build", help: "Link the main of a package into target/<name>", args: &[Arg { name: "dir", required: false }], flags: &[STD, CORE, OPT], run: build_package },
     Command { name: "check", help: "Check a package without running it", args: &[Arg { name: "dir", required: false }], flags: &[STD, CORE], run: check },
-    Command { name: "compile", help: "Compile the main of a package to the object file target/<name>.o", args: &[Arg { name: "dir", required: false }], flags: &[STD, CORE], run: compile_package },
+    Command { name: "compile", help: "Compile the main of a package to the object file target/<name>.o", args: &[Arg { name: "dir", required: false }], flags: &[STD, CORE, OPT], run: compile_package },
+    Command { name: "docs", help: "Serve the Mote documentation locally", args: &[], flags: &[PORT, DIR], run: crate::docs::serve_docs },
     Command { name: "help", help: "Show the commands, or the usage of one", args: &[Arg { name: "command", required: false }], flags: &[], run: help },
     Command { name: "init", help: "Make a directory a package: a new one, or `.`", args: &[Arg { name: "dir", required: false }], flags: &[LIB], run: init_package },
     Command { name: "install", help: "Link the main of a package or zip file into <home>/bin/<name>", args: &[Arg { name: "package", required: false }], flags: &[STD, CORE], run: install_package },
-    Command { name: "package", help: "Pack a package into target/<name>-<version>.zip", args: &[Arg { name: "dir", required: false }], flags: &[], run: pack_package },
+    Command { name: "lsp", help: "Run the Mote language server over stdio", args: &[], flags: &[], run: crate::lsp::run_lsp },
+    Command { name: "package", help: "Pack a package into target/<name>-<version>[-<triple>].zip", args: &[Arg { name: "dir", required: false }], flags: &[], run: pack_package },
+    Command { name: "pkg", help: "Manage the package cache: add <file>, list, remove <name>[@<version>]", args: &[Arg { name: "action", required: true }, Arg { name: "target", required: false }], flags: &[NAME], run: cache_command },
     Command { name: "remove", help: "Remove a dependency", args: &[Arg { name: "name", required: true }], flags: &[], run: remove_package },
-    Command { name: "run", help: "Run the main of a package, or of one of its files", args: &[Arg { name: "file", required: false }], flags: &[STD, CORE, WORKERS, SEED, MAX_HEAP, MEM_STATS], run: run_package },
-    Command { name: "test", help: "Run the test blocks of a package", args: &[Arg { name: "dir", required: false }], flags: &[STD, CORE, FILTER, WORKERS, SEED, MAX_HEAP], run: test_package },
+    Command { name: "run", help: "Run the main of a package, or of one of its files", args: &[Arg { name: "file", required: false }], flags: &[STD, CORE, RUN_OPT, WORKERS, MAX_HEAP, MEM_STATS], run: run_package },
+    Command { name: "test", help: "Run the test blocks of a package", args: &[Arg { name: "dir", required: false }], flags: &[STD, CORE, FILTER, WORKERS, MAX_HEAP], run: test_package },
     Command { name: "version", help: "Print the version", args: &[], flags: &[], run: version },
 ];
 
@@ -292,18 +299,13 @@ fn how(parsed: &Parsed) -> Result<Settings, String> {
     if workers == Some(0) {
         return Err("`--workers` is at least 1".to_string());
     }
-    let seed = number("seed")?;
-    if workers.is_some() && seed.is_some() {
-        return Err("`--seed` runs on one thread, so it takes no `--workers`".to_string());
-    }
     let max_heap = parsed.flag("max-heap").map(|text| size(text).ok_or_else(|| format!("`--max-heap` is a size such as 64M, not {text}"))).transpose()?;
-    Ok(Settings { workers: workers.map(|count| count as usize), seed, max_heap, mem_stats: parsed.flag_given("mem-stats"), live: parsed.live, args: parsed.program.clone() })
+    let opt_level = parse_opt_flag(parsed)?.map(str::to_string);
+    Ok(Settings { workers: workers.map(|count| count as usize), max_heap, mem_stats: parsed.flag_given("mem-stats"), live: parsed.live, args: parsed.program.clone(), opt_level })
 }
 
-/// `MOTE_OPT=none` turns the optimizer off.
-fn options(parsed: &Parsed, cwd: &Path) -> Options {
-    let optimize = std::env::var("MOTE_OPT").map_or(true, |value| value != "none");
-    Options { std: parsed.flag("std").map(|dir| cwd.join(dir)), core: parsed.flag("core").map(|dir| cwd.join(dir)), filter: parsed.flag("filter").map(str::to_string), optimize, home: parsed.home.clone(), ..Options::default() }
+pub(crate) fn options(parsed: &Parsed, cwd: &Path) -> Options {
+    Options { std: parsed.flag("std").map(|dir| cwd.join(dir)), core: parsed.flag("core").map(|dir| cwd.join(dir)), filter: parsed.flag("filter").map(str::to_string), optimize: true, home: parsed.home.clone(), ..Options::default() }
 }
 
 fn pack_package(parsed: &Parsed, cwd: &Path) -> Outcome {
@@ -316,6 +318,14 @@ fn pack_package(parsed: &Parsed, cwd: &Path) -> Outcome {
 fn add_package(parsed: &Parsed, cwd: &Path) -> Outcome {
     let what = parsed.arg(0).expect("add needs a package");
     match find_package(None, cwd).and_then(|project| crate::deps::add(&project, cwd, what, parsed.home.as_deref())) {
+        Ok(said) => Outcome::ok(said),
+        Err(message) => Outcome::failed(format!("error: {message}\n")),
+    }
+}
+
+fn cache_command(parsed: &Parsed, cwd: &Path) -> Outcome {
+    let action = parsed.arg(0).expect("pkg needs an action");
+    match crate::deps::pkg(action, parsed.arg(1), parsed.flag("name"), cwd, parsed.home.as_deref()) {
         Ok(said) => Outcome::ok(said),
         Err(message) => Outcome::failed(format!("error: {message}\n")),
     }
@@ -396,6 +406,9 @@ fn run_package(parsed: &Parsed, cwd: &Path) -> Outcome {
         Err(message) => return Outcome::failed(format!("error: {message}\n")),
     };
     let mut options = options(parsed, cwd);
+    if settings.opt_level.as_deref().unwrap_or("none") == "none" {
+        options.optimize = false;
+    }
     if let Some(file) = parsed.arg(0) {
         match below_package(file, cwd, &dir) {
             Ok(below) => options.entry = Some(below),
@@ -456,19 +469,52 @@ fn emit(parsed: &Parsed, cwd: &Path, produce: impl FnOnce(&mut Pipeline, &Path) 
     }
 }
 
+fn cranelift_opt(level: &str) -> Result<&'static str, String> {
+    match level {
+        "none" => Ok("none"),
+        "speed" => Ok("speed"),
+        "size" => Ok("speed_and_size"),
+        other => Err(format!("`--opt` is none, speed, or size, not {other}")),
+    }
+}
+
+fn parse_opt_flag(parsed: &Parsed) -> Result<Option<&'static str>, String> {
+    parsed.flag("opt").map(cranelift_opt).transpose()
+}
+
+fn build_opt_level(cli_opt: Option<&'static str>, pipeline: &Pipeline) -> &'static str {
+    match cli_opt {
+        Some(opt) => opt,
+        None => match pipeline.packages.root().manifest.opt_level.as_deref() {
+            Some(level) => cranelift_opt(level).expect("manifest validated opt_level"),
+            None => "speed_and_size",
+        },
+    }
+}
+
 fn compile_package(parsed: &Parsed, cwd: &Path) -> Outcome {
+    let cli_opt = match parse_opt_flag(parsed) {
+        Ok(opt) => opt,
+        Err(message) => return Outcome::failed(format!("error: {message}\n")),
+    };
     emit(parsed, cwd, |pipeline, base| {
         let file = PathBuf::from(format!("{}.o", base.display()));
-        let bytes = crate::executable::object(pipeline)?;
+        let opt = build_opt_level(cli_opt, pipeline);
+        let bytes = crate::executable::object_with(pipeline, opt)?;
         std::fs::write(&file, bytes).map_err(|error| crate::Failure { messages: vec![format!("error: cannot write {}: {error}\n", mote_packages::shown(&file))] })?;
         Ok(file)
     })
 }
 
 fn build_package(parsed: &Parsed, cwd: &Path) -> Outcome {
+    let cli_opt = match parse_opt_flag(parsed) {
+        Ok(opt) => opt,
+        Err(message) => return Outcome::failed(format!("error: {message}\n")),
+    };
     emit(parsed, cwd, |pipeline, base| {
         let out = executable_path(base);
-        crate::executable::link(pipeline, &out)?;
+        let opt = build_opt_level(cli_opt, pipeline);
+        crate::executable::link_with(pipeline, &out, opt)?;
         Ok(out)
     })
 }
@@ -478,7 +524,9 @@ fn check(parsed: &Parsed, cwd: &Path) -> Outcome {
         Ok(dir) => dir,
         Err(message) => return Outcome::failed(format!("error: {message}\n")),
     };
-    match Pipeline::build(&dir, Target::Check, &options(parsed, cwd)) {
+    let mut opts = options(parsed, cwd);
+    opts.optimize = false;
+    match Pipeline::build(&dir, Target::Check, &opts) {
         Ok(pipeline) => {
             let manifest = &pipeline.packages.root().manifest;
             Outcome { stdout: format!("checked {} {}\n", manifest.name, manifest.version), stderr: pipeline.warnings.concat(), code: OK }
@@ -822,7 +870,7 @@ mod tests {
 
     #[test]
     fn cli_jit_prints_the_error_main_returns_and_the_line_of_a_fault() {
-        let (_scratch, dir) = package("fn main() -> Result<(), Error> {\n    println(\"before\")\n    return Err(Error.other(\"boom\"))\n}\n");
+        let (_scratch, dir) = package("fn main() -> Result<(), StdError> {\n    println(\"before\")\n    return Err(StdError.other(\"boom\"))\n}\n");
         assert_eq!(at(&dir, "run"), Outcome { stdout: "before\n".into(), stderr: "error: boom\n".into(), code: FAILED });
         let (_scratch, dir) = package("fn main() {\n    let xs: List<Int> = []\n    println(xs[0])\n}\n");
         let outcome = at(&dir, "run");
@@ -849,22 +897,17 @@ mod tests {
     }
 
     #[test]
-    fn cli_jit_workers_and_seed_run_the_program_and_a_seed_repeats_its_order() {
+    fn cli_jit_workers_run_the_program() {
         let (_scratch, dir) = package("fn main() {\n    println(\"hi\")\n}\n");
         assert_eq!(at(&dir, "run --workers 2").stdout, "hi\n");
-        assert_eq!(at(&dir, "run --seed 7"), at(&dir, "run --seed=7"));
         assert_eq!(at(&dir, "test --workers 1").code, OK);
-        assert_eq!(at(&dir, "test --seed 3").code, OK);
     }
 
     #[test]
-    fn cli_jit_workers_seed_and_max_heap_take_a_number_or_a_size() {
+    fn cli_jit_workers_and_max_heap_take_a_number_or_a_size() {
         let (_scratch, dir) = package("fn main() {\n}\n");
         assert_eq!(at(&dir, "run --workers 0"), Outcome::failed("error: `--workers` is at least 1\n"));
         assert_eq!(at(&dir, "run --workers many"), Outcome::failed("error: `--workers` is a number, not many\n"));
-        assert_eq!(at(&dir, "run --seed -1"), Outcome::failed("error: `--seed` is a number, not -1\n"));
-        assert_eq!(at(&dir, "run --seed x"), Outcome::failed("error: `--seed` is a number, not x\n"));
-        assert_eq!(at(&dir, "run --seed 1 --workers 2"), Outcome::failed("error: `--seed` runs on one thread, so it takes no `--workers`\n"));
         assert_eq!(at(&dir, "run --max-heap lots"), Outcome::failed("error: `--max-heap` is a size such as 64M, not lots\n"));
         assert_eq!(at(&dir, "run --max-heap 64M").code, OK);
         assert_eq!(at(&dir, "run --max-heap 65536").code, OK);
@@ -938,7 +981,7 @@ mod tests {
 
     #[test]
     fn cli_run_prints_the_error_main_returns_and_exits_1_after_the_output() {
-        let (_scratch, dir) = package("fn main() -> Result<(), Error> {\n    println(\"before\")\n    return Err(Error.other(\"boom\"))\n}\n");
+        let (_scratch, dir) = package("fn main() -> Result<(), StdError> {\n    println(\"before\")\n    return Err(StdError.other(\"boom\"))\n}\n");
         assert_eq!(at(&dir, "run"), Outcome { stdout: "before\n".into(), stderr: "error: boom\n".into(), code: FAILED });
     }
 
@@ -1031,5 +1074,37 @@ mod tests {
         let outcome = at(&dir, "check --std missing");
         assert_eq!(outcome.code, FAILED);
         assert!(outcome.stderr.contains("missing/mote.toml: cannot read"), "{}", outcome.stderr);
+    }
+
+    #[test]
+    fn cli_run_supports_opt_flag_and_rejects_invalid_level() {
+        let (_scratch, dir) = package("fn main() {\n    println(\"fast\")\n}\n");
+        let ok = at(&dir, "run --opt speed");
+        assert_eq!((ok.code, ok.stdout.as_str(), ok.stderr.as_str()), (OK, "fast\n", ""));
+        let bad = at(&dir, "run --opt bogus");
+        assert_eq!(bad.code, FAILED);
+        assert!(bad.stderr.contains("`--opt` is none, speed, or size, not bogus"), "{}", bad.stderr);
+    }
+
+    #[test]
+    fn cli_help_shows_distinct_opt_defaults_for_run_and_build() {
+        let run_help = run("run --help");
+        assert_eq!(run_help.code, OK);
+        assert!(run_help.stdout.contains("(default none)"), "{}", run_help.stdout);
+        let build_help = run("build --help");
+        assert_eq!(build_help.code, OK);
+        assert!(build_help.stdout.contains("(default size)"), "{}", build_help.stdout);
+    }
+
+    #[test]
+    fn cli_build_uses_manifest_opt_level_and_allows_flag_override() {
+        let (scratch, dir) = package("fn main() {\n    println(\"built\")\n}\n");
+        let base_manifest = std::fs::read_to_string(dir.join("mote.toml")).unwrap();
+        scratch.write("app/mote.toml", &format!("{base_manifest}[build]\nopt_level = \"speed\"\n"));
+        let pipeline = Pipeline::build(&dir, Target::Run, &Options::default()).unwrap();
+        assert_eq!(build_opt_level(None, &pipeline), "speed");
+        assert_eq!(build_opt_level(Some("none"), &pipeline), "none");
+        let built = at(&dir, "build");
+        assert_eq!((built.code, built.stderr.as_str()), (OK, ""), "{}", built.stderr);
     }
 }

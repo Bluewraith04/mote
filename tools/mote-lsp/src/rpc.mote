@@ -1,0 +1,119 @@
+// JSON-RPC 2.0 Content-Length framing over stdio `File` streams.
+
+import Bytes from std.bytes
+import { parse_int } from std.string
+import File from fs
+import Json from json
+
+fn find_header_end(buf: Bytes) -> (Int, Int) {
+    let n = buf.len()
+    var i = 0
+    while i < n {
+        if i + 3 < n && buf[i] == 13u8 && buf[i + 1] == 10u8 && buf[i + 2] == 13u8 && buf[i + 3] == 10u8 {
+            return (i, 4)
+        }
+        if i + 1 < n && buf[i] == 10u8 && buf[i + 1] == 10u8 {
+            return (i, 2)
+        }
+        i += 1
+    }
+    return (-1, 0)
+}
+
+fn parse_content_length(header_text: String) -> Result<Int, StdError> {
+    let lines = header_text.split("\n")
+    for raw_line in lines {
+        let trimmed = raw_line.trim()
+        let lower = trimmed.to_lower()
+        if lower.starts_with("content-length:") {
+            let colon = trimmed.find(":")
+            if colon == null { continue }
+            let rest = trimmed.slice(colon + 1, trimmed.len()).trim().to_string()
+            return parse_int(rest)
+        }
+    }
+    return Err(StdError.new(ErrorKind.InvalidData, "missing Content-Length header"))
+}
+
+/// Frames a JSON-RPC payload with `Content-Length` headers.
+pub fn frame_message(body: String) -> [UInt8] {
+    let payload = body.bytes()
+    let header = "Content-Length: ${payload.len()}\r\n\r\n"
+    var buf = Bytes.from_string(header)
+    buf.extend(payload)
+    return buf.to_array()
+}
+
+/// Writes a framed JSON-RPC message to `output`.
+pub fn write_message(output: File, body: String) -> Result<Null, StdError> {
+    return output.write(frame_message(body))
+}
+
+/// Incremental JSON-RPC `Content-Length` reader over a `fs.File`.
+pub class RpcReader {
+    input: File
+    var buf: Bytes
+
+    /// Creates a reader wrapping `input`.
+    pub fn from_file(input: File) -> RpcReader {
+        return RpcReader { input: input, buf: Bytes.new() }
+    }
+
+    /// Reads the next framed message body, or `null` at clean EOF between frames.
+    pub fn next_message(var self) -> Result<String?, StdError> {
+        var sep = find_header_end(self.buf)
+        while sep.0 < 0 {
+            let chunk = self.input.read(4096)?
+            if chunk.len() == 0 {
+                if self.buf.is_empty() { return Ok(null) }
+                return Err(StdError.new(ErrorKind.Other, "unexpected EOF in LSP headers"))
+            }
+            self.buf.extend(chunk)
+            sep = find_header_end(self.buf)
+        }
+
+        let hdr_end = sep.0
+        let sep_len = sep.1
+        let hdr_opt = self.buf.slice(0, hdr_end).to_string()
+        if hdr_opt == null {
+            return Err(StdError.new(ErrorKind.InvalidData, "invalid UTF-8 in LSP headers"))
+        }
+        let content_len = parse_content_length(hdr_opt)?
+        if content_len < 0 {
+            return Err(StdError.new(ErrorKind.InvalidData, "negative Content-Length"))
+        }
+        self.buf = self.buf.slice(hdr_end + sep_len, self.buf.len())
+
+        while self.buf.len() < content_len {
+            let chunk = self.input.read(4096)?
+            if chunk.len() == 0 {
+                return Err(StdError.new(ErrorKind.Other, "unexpected EOF in LSP body"))
+            }
+            self.buf.extend(chunk)
+        }
+
+        let body_opt = self.buf.slice(0, content_len).to_string()
+        self.buf = self.buf.slice(content_len, self.buf.len())
+        if body_opt == null {
+            return Err(StdError.new(ErrorKind.InvalidData, "invalid UTF-8 in LSP body"))
+        }
+        return Ok(body_opt)
+    }
+}
+
+/// Encodes a JSON-RPC success response from raw `id` and `result` JSON slices.
+pub fn response_raw(id_json: String, result_raw: String) -> String {
+    return "{\"jsonrpc\":\"2.0\",\"id\":${id_json},\"result\":${result_raw}}"
+}
+
+/// Encodes a JSON-RPC error response.
+pub fn error_response(id_json: String, code: Int, message: String) -> String {
+    let encoded_msg = Json.Text(message).to_string()
+    return "{\"jsonrpc\":\"2.0\",\"id\":${id_json},\"error\":{\"code\":${code},\"message\":${encoded_msg}}}"
+}
+
+/// Encodes a JSON-RPC notification from `method` and raw JSON `params`.
+pub fn notification_raw(method: String, params_raw: String) -> String {
+    let encoded_method = Json.Text(method).to_string()
+    return "{\"jsonrpc\":\"2.0\",\"method\":${encoded_method},\"params\":${params_raw}}"
+}

@@ -20,13 +20,29 @@ use crate::program::Program;
 pub use attrs::KNOWN;
 pub(crate) use lower::Scope;
 
+/// Where a single `import` item's path points in the package graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImportTarget {
+    /// Module matched by the full path (e.g. `import std.string`, `import net.http`).
+    pub module: Option<usize>,
+    /// Parent module and matched leading segment count for `import mod.Item` disambiguation.
+    pub parent: Option<(usize, usize)>,
+}
+
+impl ImportTarget {
+    /// A target that names a module directly.
+    pub fn module(index: usize) -> Self {
+        Self { module: Some(index), parent: None }
+    }
+}
+
 /// One parsed source file and where its imports lead.
 pub struct ModuleInput {
     pub path: Vec<Symbol>,
     pub ast: ast::Ast,
     pub is_std: bool,
     /// The module each import item names, as an index into [`Input::modules`].
-    pub imports: HashMap<Id<ast::Item>, usize>,
+    pub imports: HashMap<Id<ast::Item>, ImportTarget>,
     /// The source text and the offset of its first byte in the source map, which doc comments point into.
     pub source: String,
     pub source_start: u32,
@@ -40,7 +56,19 @@ pub struct Input {
 
 /// Builds the program's modules, definitions and signatures.
 pub fn resolve(input: Input, interner: &mut Interner, sink: &mut DiagnosticSink) -> Program {
+    resolve_inner(input, interner, sink, false)
+}
+
+/// Like `resolve`, with IDE resolution side-tables enabled on the resulting `Program`.
+pub fn resolve_with_ide(input: Input, interner: &mut Interner, sink: &mut DiagnosticSink) -> Program {
+    resolve_inner(input, interner, sink, true)
+}
+
+fn resolve_inner(input: Input, interner: &mut Interner, sink: &mut DiagnosticSink, ide: bool) -> Program {
     let mut program = Program::new();
+    if ide {
+        program.ide = Some(crate::ide::IdeIndex::default());
+    }
     let mut ids = Vec::new();
     let mut asts = Vec::new();
     let mut imports = Vec::new();

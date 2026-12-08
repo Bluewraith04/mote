@@ -1,0 +1,26 @@
+// Reads the thread-local error message from the native `gpu` runtime.
+
+import std.mem.Buffer
+import { prism_last_error } from ._lib
+
+pub fn last_error(prefix: String) -> StdError {
+    let buf = Buffer<UInt8>.alloc(4096)
+    let len = prism_last_error(buf.as_ptr(), buf.len())
+    var msg = ""
+    if len > 0 {
+        let cap = if len < buf.len() { len } else { buf.len() }
+        var bytes: [UInt8] = [0; cap]
+        var p = buf.as_ptr()
+        var i = 0
+        while i < cap {
+            bytes[i] = p[i]
+            i += 1
+        }
+        msg = String.from_bytes(bytes) ?? ""
+    }
+    let _ = buf.close()
+    if msg == "" {
+        return StdError.other(prefix)
+    }
+    return StdError.other("${prefix}: ${msg}")
+}

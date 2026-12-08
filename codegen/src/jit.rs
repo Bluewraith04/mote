@@ -20,12 +20,10 @@ use mote_semantics::{Conversion, DefId, DefKind, Program, TyId, TyKind};
 use crate::debug::{self, Debug};
 use crate::frames;
 use crate::function::{abi_params, const_ty, Env, Imports, Lowering};
-use crate::host::Feed;
 use mote_runtime::helpers::{self, mote_fmod, mote_math, mote_mem, mote_print, mote_show, mote_string_compare, mote_string_cut, mote_system, mote_text, mote_value};
 use mote_runtime::loader::{self, mote_native};
 use crate::meta;
 use crate::native;
-use crate::rows::{emitter, Emitter};
 use crate::tasks;
 use crate::typetable::{self, TypeMap};
 use crate::values::{emit_store, leaves_of, Addr};
@@ -65,37 +63,20 @@ pub struct Compiled {
     pub(crate) failure: Option<DataId>,
     /// The frame descriptors of the call sites and the static data that holds references.
     pub(crate) code: CodeMap,
-    /// The start, the size and the name of each function that has call sites.
-    pub(crate) functions: Vec<(usize, usize, String)>,
     /// The settings of the heap the program runs in.
     pub(crate) heap: HeapConfig,
     /// The settings of the scheduler the program runs on.
     pub(crate) scheduler: mote_scheduler::Config,
-    /// What a test host pushes to the ports the program opens.
-    pub(crate) feeds: Vec<Feed>,
     /// The arguments `std.io.args` gives.
     pub(crate) args: Vec<String>,
     /// Where the program's output goes as it is printed; none keeps it for `Ran::output`.
     pub(crate) sink: Option<Box<dyn Write + Send>>,
-    /// True when the reachable program contains no spawn, channels, ports, locks, sleep, or blocking externs.
-    pub(crate) single_threaded: bool,
 }
 
 impl Compiled {
-    /// The functions of the program as `perf` reads them from `/tmp/perf-<pid>.map`: a line of the start, the size and the name.
-    pub fn perf_map(&self) -> String {
-        self.functions.iter().map(|(start, size, name)| format!("{start:x} {size:x} {name}\n")).collect()
-    }
-
     /// Sends the output of the program to the writer as it is printed; `Ran::output` is then empty.
     pub fn with_sink(mut self, sink: Box<dyn Write + Send>) -> Self {
         self.sink = Some(sink);
-        self
-    }
-
-    /// Sets what is pushed to the ports, each at its time on the scheduler's clock; a run with feeds and no seed is seeded with 0.
-    pub fn with_feeds(mut self, feeds: Vec<Feed>) -> Self {
-        self.feeds = feeds;
         self
     }
 
@@ -111,7 +92,7 @@ impl Compiled {
         self
     }
 
-    /// Sets the scheduler the program runs on, such as a seeded one for a repeatable order of tasks.
+    /// Sets the scheduler the program runs on.
     pub fn with_scheduler(mut self, scheduler: mote_scheduler::Config) -> Self {
         self.scheduler = scheduler;
         self
@@ -124,10 +105,10 @@ impl Compiled {
     }
 }
 
-/// The host's target; position-independent code for an object file, which a linker places.
-pub(crate) fn isa(pic: bool) -> Result<cranelift_codegen::isa::OwnedTargetIsa, CompileError> {
+/// The host's target; JIT uses `none` for fast startup, while object files use `speed_and_size` with PIC.
+pub(crate) fn isa(pic: bool, opt_level: &str) -> Result<cranelift_codegen::isa::OwnedTargetIsa, CompileError> {
     let mut flags = settings::builder();
-    for (name, value) in [("opt_level", "speed"), ("preserve_frame_pointers", "true"), ("is_pic", if pic { "true" } else { "false" }), ("use_colocated_libcalls", "false"), ("enable_probestack", "false")] {
+    for (name, value) in [("opt_level", opt_level), ("preserve_frame_pointers", "true"), ("is_pic", if pic { "true" } else { "false" }), ("use_colocated_libcalls", "false"), ("enable_probestack", "false")] {
         flags.set(name, value).map_err(CompileError::internal)?;
     }
     let native = cranelift_native::builder().map_err(CompileError::internal)?;
@@ -141,11 +122,184 @@ struct Reach {
     valued: HashSet<FuncId>,
 }
 
+/// A vtable slot waiting for its thunk: vtable, slot, target, concrete type, two flags, the thunk and its signature.
+type VtableThunk = (usize, usize, FuncId, mote_abi::TypeId, bool, bool, ClifFunc, Signature);
+
+#[allow(clippy::too_many_arguments)]
+fn compile_vtable_thunk(
+    b: &mut FunctionBuilder,
+    types: &TypeMap,
+    target_fn: &Function,
+    target_ref: cranelift_codegen::ir::FuncRef,
+    self_id: mote_abi::TypeId,
+    is_obj: bool,
+    boxed: bool,
+    takes_closure: bool,
+) -> crate::function::Frame {
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let probe = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let zero = b.ins().iconst(types::I64, 0);
+    b.ins().stack_store(zero, probe, 0);
+    let params = b.block_params(entry).to_vec();
+    let mut next = 0;
+    let ctx = params[next];
+    next += 1;
+    let ret_id = types.id(target_fn.ret);
+    let result_addr = if matches!(passing(&types.table, ret_id), Passing::Memory) {
+        let r = params[next];
+        next += 1;
+        Some(r)
+    } else {
+        None
+    };
+    let data_word = params[next];
+    next += 1;
+    let mut words = Vec::new();
+    if is_obj || boxed {
+        let data_slot = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        b.ins().stack_store(data_word, data_slot, 0);
+        words.push(data_slot);
+    }
+    let has_caller_outs = target_fn.out_params.iter().any(|&p| p > 0);
+    let (non_recv, caller_out_area) = if has_caller_outs {
+        (&params[next..params.len() - 1], Some(*params.last().expect("caller out area")))
+    } else {
+        (&params[next..], None)
+    };
+
+    let mut call_args = vec![ctx];
+    if let Some(r) = result_addr {
+        call_args.push(r);
+    }
+    if takes_closure {
+        call_args.push(b.ins().iconst(types::I64, 0));
+    }
+
+    if is_obj {
+        call_args.push(data_word);
+    } else if boxed {
+        match passing(&types.table, self_id) {
+            Passing::Registers(_) => load_leaves_at(b, &types.table, self_id, data_word, mote_abi::BOX_VALUE_OFFSET as i32, &mut call_args),
+            Passing::Memory => call_args.push(b.ins().iadd_imm(data_word, i64::from(mote_abi::BOX_VALUE_OFFSET))),
+        }
+    } else {
+        match passing(&types.table, self_id) {
+            Passing::Registers(scalars) if scalars.len() == 1 && matches!(scalars[0], mote_abi::Scalar::I64 | mote_abi::Scalar::Ref) => {
+                call_args.push(data_word);
+            }
+            Passing::Registers(_) => {
+                let slot = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+                b.ins().stack_store(data_word, slot, 0);
+                let addr = b.ins().stack_addr(types::I64, slot, 0);
+                load_leaves_at(b, &types.table, self_id, addr, 0, &mut call_args);
+            }
+            Passing::Memory => {
+                let slot = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+                b.ins().stack_store(data_word, slot, 0);
+                call_args.push(b.ins().stack_addr(types::I64, slot, 0));
+            }
+        }
+    }
+    call_args.extend_from_slice(non_recv);
+
+    let out_info = if target_fn.out_params.is_empty() {
+        None
+    } else {
+        let mut end = 0u32;
+        let mut places = Vec::new();
+        for &pos in &target_fn.out_params {
+            let id = types.id(target_fn.regs[target_fn.params[pos]].ty);
+            let layout = types.table.layout(id);
+            let offset = mote_abi::align_up(end, layout.align);
+            places.push((offset, id, pos));
+            end = offset + layout.size;
+        }
+        let slot = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, end.max(8), 3));
+        let out_addr = b.ins().stack_addr(types::I64, slot, 0);
+        call_args.push(out_addr);
+        Some((out_addr, places))
+    };
+
+    let call = b.ins().call(target_ref, &call_args);
+    b.func.dfg.append_user_stack_map_entry(call, cranelift_codegen::ir::UserStackMapEntry { ty: types::I64, slot: probe, offset: 0 });
+    let results = b.inst_results(call).to_vec();
+
+    if let Some((out_addr, places)) = out_info {
+        let mut caller_end = 0u32;
+        for (offset, id, pos) in places {
+            let size = types.table.layout(id).size;
+            if pos == 0 {
+                if boxed {
+                    copy_bytes_raw(b, data_word, mote_abi::BOX_VALUE_OFFSET as i32, out_addr, offset as i32, size);
+                }
+            } else if let Some(caller_out) = caller_out_area {
+                let align = types.table.layout(id).align;
+                let caller_offset = mote_abi::align_up(caller_end, align);
+                copy_bytes_raw(b, caller_out, caller_offset as i32, out_addr, offset as i32, size);
+                caller_end = caller_offset + size;
+            }
+        }
+    }
+
+    b.ins().return_(&results);
+    b.seal_all_blocks();
+    crate::function::Frame { memory: Vec::new(), words }
+}
+
+pub(crate) fn load_leaves_at(b: &mut FunctionBuilder, table: &mote_abi::TypeTable, ty: mote_abi::TypeId, base: cranelift_codegen::ir::Value, offset: i32, out: &mut Vec<cranelift_codegen::ir::Value>) {
+    let info = table.get(ty);
+    match &info.kind {
+        mote_abi::Kind::Unit => {}
+        mote_abi::Kind::Scalar(s) => {
+            out.push(b.ins().load(crate::function::clif_type(*s), MemFlags::trusted(), base, offset));
+        }
+        mote_abi::Kind::Struct(_) => {
+            for field in &info.fields {
+                load_leaves_at(b, table, field.ty, base, offset + field.offset as i32, out);
+            }
+        }
+        mote_abi::Kind::FixedArray(el, count) => {
+            let layout = table.layout(*el);
+            let stride = mote_abi::align_up(layout.size, layout.align);
+            for i in 0..*count {
+                load_leaves_at(b, table, *el, base, offset + (i * stride) as i32, out);
+            }
+        }
+        _ if info.is_reference() => {
+            out.push(b.ins().load(types::I64, MemFlags::trusted(), base, offset));
+        }
+        _ => {
+            for i in 0..info.layout.size.div_ceil(8) {
+                out.push(b.ins().load(types::I64, MemFlags::trusted(), base, offset + (i * 8) as i32));
+            }
+        }
+    }
+}
+
+fn copy_bytes_raw(b: &mut FunctionBuilder, dst_base: cranelift_codegen::ir::Value, dst_off: i32, src_base: cranelift_codegen::ir::Value, src_off: i32, size: u32) {
+    let mut i = 0u32;
+    while i + 8 <= size {
+        let v = b.ins().load(types::I64, MemFlags::trusted(), src_base, src_off + i as i32);
+        emit_store(b, v, Addr { base: dst_base, offset: dst_off + i as i32 });
+        i += 8;
+    }
+    while i < size {
+        let v = b.ins().load(types::I8, MemFlags::trusted(), src_base, src_off + i as i32);
+        emit_store(b, v, Addr { base: dst_base, offset: dst_off + i as i32 });
+        i += 1;
+    }
+}
+
 /// The functions reachable from the roots by direct calls and closures.
 fn reachable(module: &Module, roots: &[FuncId]) -> Reach {
     let mut reach = Reach { order: Vec::new(), globals: Vec::new(), valued: HashSet::new() };
     let mut seen = HashSet::new();
     let mut work: Vec<FuncId> = roots.iter().rev().copied().collect();
+    for vtable in &module.vtables {
+        work.extend(vtable.methods.iter().copied());
+    }
     while let Some(id) = work.pop() {
         if !seen.insert(id) {
             continue;
@@ -213,9 +367,20 @@ pub fn compile_with(module: &Module, program: &mut Program, interner: &Interner,
     build(module, program, interner, Some(entry), error_text)
 }
 
+/// Like `compile_with`, with an explicit Cranelift `opt_level` (`"none"`, `"speed"`, or `"speed_and_size"`).
+pub fn compile_with_opt_level(module: &Module, program: &mut Program, interner: &Interner, entry: EntryKind, error_text: Option<FuncId>, opt_level: &str) -> Result<Compiled, CompileError> {
+    build_with_opt(module, program, interner, Some(entry), error_text, opt_level)
+}
+
 /// Compiles start-up alone.
 pub fn compile_start(module: &Module, program: &mut Program, interner: &Interner) -> Result<Compiled, CompileError> {
     build(module, program, interner, None, None)
+}
+
+/// `compile` with an explicit Cranelift `opt_level` for parity testing.
+#[cfg(test)]
+pub(crate) fn compile_with_opt(module: &Module, program: &mut Program, interner: &Interner, entry: EntryKind, opt_level: &str) -> Result<Compiled, CompileError> {
+    build_with_opt(module, program, interner, Some(entry), None, opt_level)
 }
 
 /// A program lowered into a module: its code and data are defined and the module is not finished.
@@ -234,11 +399,14 @@ pub(crate) struct Lowered<M> {
     pub link: LinkTable,
     pub native_slots: Option<DataId>,
     pub failure: Option<DataId>,
-    pub single_threaded: bool,
 }
 
 fn build(module: &Module, program: &mut Program, interner: &Interner, entry: Option<EntryKind>, error_text: Option<FuncId>) -> Result<Compiled, CompileError> {
-    let mut builder = JITBuilder::with_isa(isa(false)?, default_libcall_names());
+    build_with_opt(module, program, interner, entry, error_text, "none")
+}
+
+fn build_with_opt(module: &Module, program: &mut Program, interner: &Interner, entry: Option<EntryKind>, error_text: Option<FuncId>, opt_level: &str) -> Result<Compiled, CompileError> {
+    let mut builder = JITBuilder::with_isa(isa(false, opt_level)?, default_libcall_names());
     for entry in Entry::ALL {
         builder.symbol(entry.name(), mote_runtime::address(entry) as *const u8);
     }
@@ -253,49 +421,22 @@ fn build(module: &Module, program: &mut Program, interner: &Interner, entry: Opt
     builder.symbol(helpers::SYSTEM, mote_system as *const u8);
     builder.symbol(helpers::VALUE, mote_value as *const u8);
     builder.symbol(loader::NATIVE, mote_native as *const u8);
-    let Lowered { module: mut jit, run, faults, types, safepoints, debug, roots, link, native_slots, failure, single_threaded } = lower(JITModule::new(builder), module, program, interner, entry, error_text, &[], false)?;
+    let Lowered { module: mut jit, run, faults, types, safepoints, debug, roots, link, native_slots, failure } = lower(JITModule::new(builder), module, program, interner, entry, error_text, &[], false)?;
     jit.finalize_definitions().map_err(CompileError::internal)?;
     let address = jit.get_finalized_function(run) as usize;
     let meta = meta::build(program, interner, &types);
     let mut code = CodeMap::new();
-    let mut functions = Vec::new();
     for ((clif, sites), (_, info)) in safepoints.into_iter().zip(debug) {
         let start = jit.get_finalized_function(clif) as usize;
         for (offset, frame) in sites {
             code.add_frame(start + offset as usize, frame);
         }
-        functions.push((start, info.size as usize, info.name.clone()));
         code.add_function(start, FunctionInfo { name: info.name, size: info.size as usize, rows: info.rows });
     }
     for (data, slots) in roots {
         code.add_root(GlobalRoot { address: jit.get_finalized_data(data).0 as usize, slots });
     }
-    Ok(Compiled { jit, faults, types, meta, run: address, link, native_slots, files: Vec::new(), failure, code, functions, heap: HeapConfig::default(), scheduler: mote_scheduler::Config::new(), feeds: Vec::new(), args: Vec::new(), sink: None, single_threaded })
-}
-
-/// Returns true when no reachable instruction uses tasks, channels, ports, locks, sleep, or blocking extern calls.
-fn is_single_threaded(module: &Module, order: &[FuncId], interner: &Interner, natives: &HashMap<DefId, usize>, link: &LinkTable) -> bool {
-    for &id in order {
-        for (_, block) in module.functions[id].blocks.iter() {
-            for inst in &block.insts {
-                match &inst.op {
-                    Op::Spawn { .. } | Op::ScopeBegin | Op::ScopeEnd(_) => return false,
-                    Op::Call { callee: Callee::Intrinsic(name), .. }
-                        if matches!(emitter(interner.resolve(*name)), Some(Emitter::Task | Emitter::Channel | Emitter::Lock)) =>
-                    {
-                        return false;
-                    }
-                    Op::Call { callee: Callee::Native(def), .. }
-                        if natives.get(def).is_some_and(|&index| link.functions[index].sig.blocking) =>
-                    {
-                        return false;
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    true
+    Ok(Compiled { jit, faults, types, meta, run: address, link, native_slots, files: Vec::new(), failure, code, heap: HeapConfig::default(), scheduler: mote_scheduler::Config::new(), args: Vec::new(), sink: None })
 }
 
 /// Lowers the functions start-up and the entry reach into the module, with the data they use; the slots of a library that `statics` marks are relocations to its symbols, and `colocated` selects 32-bit PC-relative or 64-bit absolute internal references.
@@ -373,6 +514,16 @@ pub(crate) fn lower<M: ClifModule>(mut jit: M, module: &Module, program: &mut Pr
         undefer: import(&mut jit, Entry::Undefer.name(), &c_signature(Entry::Undefer.params(), Entry::Undefer.results(), host))?,
         scope_end_error: import(&mut jit, Entry::ScopeEndError.name(), &c_signature(Entry::ScopeEndError.params(), Entry::ScopeEndError.results(), host))?,
         native_blocking: import(&mut jit, Entry::NativeBlocking.name(), &c_signature(Entry::NativeBlocking.params(), Entry::NativeBlocking.results(), host))?,
+        thread_spawn: import(&mut jit, Entry::ThreadSpawn.name(), &c_signature(Entry::ThreadSpawn.params(), Entry::ThreadSpawn.results(), host))?,
+        thread_join: import(&mut jit, Entry::ThreadJoin.name(), &c_signature(Entry::ThreadJoin.params(), Entry::ThreadJoin.results(), host))?,
+        thread_ready: import(&mut jit, Entry::ThreadReady.name(), &c_signature(Entry::ThreadReady.params(), Entry::ThreadReady.results(), host))?,
+        thread_message: import(&mut jit, Entry::ThreadMessage.name(), &c_signature(Entry::ThreadMessage.params(), Entry::ThreadMessage.results(), host))?,
+        thread_yield: import(&mut jit, Entry::ThreadYield.name(), &c_signature(Entry::ThreadYield.params(), Entry::ThreadYield.results(), host))?,
+        thread_current_id: import(&mut jit, Entry::ThreadCurrentId.name(), &c_signature(Entry::ThreadCurrentId.params(), Entry::ThreadCurrentId.results(), host))?,
+        thread_is_main: import(&mut jit, Entry::ThreadIsMain.name(), &c_signature(Entry::ThreadIsMain.params(), Entry::ThreadIsMain.results(), host))?,
+        thread_available_parallelism: import(&mut jit, Entry::ThreadAvailableParallelism.name(), &c_signature(Entry::ThreadAvailableParallelism.params(), Entry::ThreadAvailableParallelism.results(), host))?,
+        task_set_workers: import(&mut jit, Entry::TaskSetWorkers.name(), &c_signature(Entry::TaskSetWorkers.params(), Entry::TaskSetWorkers.results(), host))?,
+        current_context: import(&mut jit, Entry::CurrentContext.name(), &c_signature(Entry::CurrentContext.params(), Entry::CurrentContext.results(), host))?,
     };
 
     let mut funcs: HashMap<FuncId, ClifFunc> = HashMap::new();
@@ -508,7 +659,7 @@ pub(crate) fn lower<M: ClifModule>(mut jit: M, module: &Module, program: &mut Pr
             for inst in &block.insts {
                 let starts = match &inst.op {
                     Op::Spawn { .. } => true,
-                    Op::Call { callee: Callee::Intrinsic(name), .. } => interner.resolve(*name) == "spawn_call",
+                    Op::Call { callee: Callee::Intrinsic(name), .. } => matches!(interner.resolve(*name), "spawn_call" | "thread_spawn" | "thread_spawn_with"),
                     _ => false,
                 };
                 let Some(dest) = inst.dest.filter(|_| starts) else { continue };
@@ -550,8 +701,36 @@ pub(crate) fn lower<M: ClifModule>(mut jit: M, module: &Module, program: &mut Pr
         }
     }
 
+    let mut callbacks: HashMap<(FuncId, TyId), ClifFunc> = HashMap::new();
+    let mut mote_closures: HashSet<FuncId> = HashSet::new();
+    for &id in &order {
+        let function = &module.functions[id];
+        for (_, block) in function.blocks.iter() {
+            for inst in &block.insts {
+                let (Op::Closure { func, .. } | Op::Spawn { func, .. } | Op::Stream { resume: func, .. }) = &inst.op else { continue };
+                if matches!(inst.op, Op::Closure { .. })
+                    && let Some(dest) = inst.dest
+                    && let TyKind::Function(sig) = program.types.kind(function.regs[dest].ty)
+                    && sig.extern_c
+                {
+                    let ty = function.regs[dest].ty;
+                    if let std::collections::hash_map::Entry::Vacant(slot) = callbacks.entry((*func, ty)) {
+                        let native_sig = mote_semantics::callback_signature(program, sig)
+                            .map_err(|_| CompileError::internal("invalid extern \"C\" fn callback signature"))?;
+                        let clif = jit
+                            .declare_function(&format!("cb_{}_{}", func.index(), ty.index()), local_linkage, &crate::native::c_signature(&native_sig, host))
+                            .map_err(CompileError::internal)?;
+                        slot.insert(clif);
+                    }
+                } else {
+                    mote_closures.insert(*func);
+                }
+            }
+        }
+    }
+
     let mut statics: HashMap<FuncId, DataId> = HashMap::new();
-    for &id in order.iter().filter(|id| closure_conv.contains(id) && module.functions[**id].captures.is_empty() && !matches!(module.functions[**id].kind, FunctionKind::Resume { .. })) {
+    for &id in order.iter().filter(|id| mote_closures.contains(id) && closure_conv.contains(id) && module.functions[**id].captures.is_empty() && !matches!(module.functions[**id].kind, FunctionKind::Resume { .. })) {
         let data = jit.declare_data(&format!("c{}", id.index()), local_linkage, false, false).map_err(CompileError::internal)?;
         let mut description = DataDescription::new();
         let mut contents = Header::new(types.closure(id), FLAG_STATIC).bits().to_le_bytes().to_vec();
@@ -564,7 +743,55 @@ pub(crate) fn lower<M: ClifModule>(mut jit: M, module: &Module, program: &mut Pr
         statics.insert(id, data);
     }
 
-    let single_threaded = is_single_threaded(module, &order, interner, &natives, &link);
+    let mut vtables: HashMap<mote_ir::VtableKey, (DataId, bool)> = HashMap::new();
+    let mut vtable_thunks: Vec<VtableThunk> = Vec::new();
+    let call_conv = CallConv::Tail;
+    for (vi, vtable) in module.vtables.iter().enumerate() {
+        let concrete_id = types.id(vtable.concrete);
+        let is_obj = types.table.get(concrete_id).is_reference();
+        let boxed_scalar = !is_obj && vtable.needs_box_for_value && types.table.pair_payload(concrete_id) == mote_abi::PairPayload::Inline;
+        let boxed = !is_obj && (vtable.needs_box_for_value || types.table.pair_payload(concrete_id) == mote_abi::PairPayload::Boxed);
+        let mut description = DataDescription::new();
+        let mut contents = Vec::with_capacity((1 + vtable.methods.len()) * 8);
+        let header_word = ((u64::from(boxed_scalar)) << 32) | u64::from(concrete_id.raw());
+        contents.extend(header_word.to_le_bytes());
+        contents.resize((1 + vtable.methods.len()) * 8, 0);
+        description.define(contents.into_boxed_slice());
+        description.set_align(8);
+        for (mi, &target_id) in vtable.methods.iter().enumerate() {
+            let target_fn = &module.functions[target_id];
+            let mut thunk_sig = Signature::new(call_conv);
+            thunk_sig.params.push(AbiParam::new(types::I64));
+            let ret_id = types.id(target_fn.ret);
+            if matches!(passing(&types.table, ret_id), Passing::Memory) {
+                thunk_sig.params.push(AbiParam::new(types::I64));
+            }
+            thunk_sig.params.push(AbiParam::new(types::I64));
+            for &param_reg in target_fn.params.iter().skip(1) {
+                match passing(&types.table, types.id(target_fn.regs[param_reg].ty)) {
+                    Passing::Registers(s) => thunk_sig.params.extend(abi_params(&s)),
+                    Passing::Memory => thunk_sig.params.push(AbiParam::new(types::I64)),
+                }
+            }
+            if target_fn.out_params.iter().any(|&p| p > 0) {
+                thunk_sig.params.push(AbiParam::new(types::I64));
+            }
+            if let Passing::Registers(scalars) = passing(&types.table, ret_id) {
+                for s in scalars {
+                    thunk_sig.returns.push(AbiParam::new(crate::function::clif_type(s)));
+                }
+            }
+            let thunk_id = jit.declare_function(&format!("vt{vi}_m{mi}"), local_linkage, &thunk_sig).map_err(CompileError::internal)?;
+            let fref = jit.declare_func_in_data(thunk_id, &mut description);
+            description.write_function_addr(((1 + mi) * 8) as u32, fref);
+            vtable_thunks.push((vi, mi, target_id, concrete_id, is_obj, boxed, thunk_id, thunk_sig));
+        }
+        let data = jit.declare_data(&format!("vtable{vi}"), local_linkage, false, false).map_err(CompileError::internal)?;
+        jit.define_data(data, &description).map_err(CompileError::internal)?;
+        let key = mote_ir::VtableKey { concrete: vtable.concrete, trait_def: vtable.trait_def, trait_args: vtable.trait_args.clone() };
+        vtables.insert(key, (data, boxed));
+    }
+
     let mut faults = FaultTable::new();
     let mut context = jit.make_context();
     let mut builder_context = FunctionBuilderContext::new();
@@ -575,7 +802,7 @@ pub(crate) fn lower<M: ClifModule>(mut jit: M, module: &Module, program: &mut Pr
         context.func.signature = signatures[&id].clone();
         context.func.name = UserFuncName::user(0, id.index() as u32);
         let frame = {
-            let env = Env { module, program, interner, types: &types, ok_tag, clif: &jit, funcs: &funcs, globals: &cells, strings: &strings, type_names: &type_names, any_members: &any_members, natives: &natives, link: &link, native_slots, thunks: &thunks, task_thunks: &task_thunks, viewed_tasks: &viewed_tasks, defer_thunks: &defer_thunks, closure_conv: &closure_conv, statics: &statics, imports };
+            let env = Env { module, program, interner, types: &types, ok_tag, clif: &jit, funcs: &funcs, globals: &cells, strings: &strings, type_names: &type_names, any_members: &any_members, natives: &natives, link: &link, native_slots, thunks: &thunks, task_thunks: &task_thunks, viewed_tasks: &viewed_tasks, defer_thunks: &defer_thunks, closure_conv: &closure_conv, statics: &statics, vtables: &vtables, callbacks: &callbacks, imports };
             let builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
             Lowering::lower(builder, env, &mut faults, id)?
         };
@@ -630,6 +857,46 @@ pub(crate) fn lower<M: ClifModule>(mut jit: M, module: &Module, program: &mut Pr
             builder.finalize();
         }
         jit.define_function(id, &mut context).map_err(|error| CompileError::internal(format!("{error:?}")))?;
+        jit.clear_context(&mut context);
+    }
+
+    for (vi, mi, target_id, self_id, is_obj, boxed, thunk_id, thunk_sig) in vtable_thunks {
+        let target_fn = &module.functions[target_id];
+        let target_ref = jit.declare_func_in_func(funcs[&target_id], &mut context.func);
+        context.func.signature = thunk_sig;
+        context.func.name = UserFuncName::user(5, ((vi as u32) << 16) | (mi as u32));
+        let frame = {
+            let mut b = FunctionBuilder::new(&mut context.func, &mut builder_context);
+            let frame = compile_vtable_thunk(&mut b, &types, target_fn, target_ref, self_id, is_obj, boxed, closure_conv.contains(&target_id));
+            b.finalize();
+            frame
+        };
+        jit.define_function(thunk_id, &mut context).map_err(|error| CompileError::internal(format!("{error:?}")))?;
+        let compiled = context.compiled_code().ok_or_else(|| CompileError::internal("a vtable thunk with no machine code"))?;
+        safepoints.push((thunk_id, frames::describe(compiled, &frame, &types.table)?));
+        debug.push((thunk_id, debug::describe(format!("vt{vi}_m{mi}"), compiled)));
+        jit.clear_context(&mut context);
+    }
+
+    let mut callback_list: Vec<_> = callbacks.iter().map(|(&(func, ty), &clif)| (func, ty, clif)).collect();
+    callback_list.sort_by_key(|(func, ty, _)| (func.index(), ty.index()));
+    for (func, ty, clif) in callback_list {
+        let target_fn = &module.functions[func];
+        let target_ref = jit.declare_func_in_func(funcs[&func], &mut context.func);
+        let current_ctx_ref = jit.declare_func_in_func(imports.current_context, &mut context.func);
+        let TyKind::Function(sig) = program.types.kind(ty).clone() else {
+            return Err(CompileError::internal("callback type is not a function"));
+        };
+        let native_sig = mote_semantics::callback_signature(program, &sig)
+            .map_err(|_| CompileError::internal("invalid extern \"C\" fn callback signature"))?;
+        context.func.signature = crate::native::c_signature(&native_sig, host);
+        context.func.name = UserFuncName::user(6, ((func.index() as u32) << 16) ^ (ty.index() as u32));
+        {
+            let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+            crate::native::define_callback_trampoline(&mut builder, &types, &sig, &native_sig, target_fn, target_ref, current_ctx_ref)?;
+            builder.finalize();
+        }
+        jit.define_function(clif, &mut context).map_err(|error| CompileError::internal(format!("{error:?}")))?;
         jit.clear_context(&mut context);
     }
 
@@ -788,7 +1055,7 @@ pub(crate) fn lower<M: ClifModule>(mut jit: M, module: &Module, program: &mut Pr
         roots.push((data, vec![Slot::Ref(8)]));
     }
     roots.retain(|(_, slots)| !slots.is_empty());
-    Ok(Lowered { module: jit, run, faults, types, safepoints, debug, roots, link, native_slots, failure, single_threaded })
+    Ok(Lowered { module: jit, run, faults, types, safepoints, debug, roots, link, native_slots, failure })
 }
 
 #[cfg(test)]

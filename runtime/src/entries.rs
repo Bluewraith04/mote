@@ -87,6 +87,15 @@ mod stubs {
     stub!("mote_undefer" => "mote_entry_undefer", "rsi", "rdx");
     stub!("mote_scope_end_error" => "mote_entry_scope_end_error", "rdx", "rcx");
     stub!("mote_native_blocking" => "mote_entry_native_blocking", "r8", "r9");
+    stub_stacked!("mote_thread_spawn" => "mote_entry_thread_spawn", "r9");
+    stub!("mote_thread_join" => "mote_entry_thread_join", "rdx", "rcx");
+    stub!("mote_thread_ready" => "mote_entry_thread_ready", "rdx", "rcx");
+    stub!("mote_thread_message" => "mote_entry_thread_message", "rdx", "rcx");
+    stub!("mote_thread_yield" => "mote_entry_thread_yield", "rsi", "rdx");
+    stub!("mote_thread_current_id" => "mote_entry_thread_current_id", "rsi", "rdx");
+    stub!("mote_thread_is_main" => "mote_entry_thread_is_main", "rsi", "rdx");
+    stub!("mote_thread_available_parallelism" => "mote_entry_thread_available_parallelism", "rsi", "rdx");
+    stub!("mote_task_set_workers" => "mote_entry_task_set_workers", "rdx", "rcx");
 }
 
 #[cfg(target_os = "windows")]
@@ -184,6 +193,10 @@ mod stubs {
     stub_w64_1!("mote_poll" => "mote_entry_poll");
     stub_w64_1!("mote_scope_begin" => "mote_entry_scope_begin");
     stub_w64_1!("mote_undefer" => "mote_entry_undefer");
+    stub_w64_1!("mote_thread_yield" => "mote_entry_thread_yield");
+    stub_w64_1!("mote_thread_current_id" => "mote_entry_thread_current_id");
+    stub_w64_1!("mote_thread_is_main" => "mote_entry_thread_is_main");
+    stub_w64_1!("mote_thread_available_parallelism" => "mote_entry_thread_available_parallelism");
 
     stub_w64_2!("mote_fault" => "mote_entry_fault");
     stub_w64_2!("mote_alloc" => "mote_entry_alloc");
@@ -204,6 +217,10 @@ mod stubs {
     stub_w64_2!("mote_sleep" => "mote_entry_sleep");
     stub_w64_2!("mote_port_ref" => "mote_entry_port_ref");
     stub_w64_2!("mote_scope_end_error" => "mote_entry_scope_end_error");
+    stub_w64_2!("mote_thread_join" => "mote_entry_thread_join");
+    stub_w64_2!("mote_thread_ready" => "mote_entry_thread_ready");
+    stub_w64_2!("mote_thread_message" => "mote_entry_thread_message");
+    stub_w64_2!("mote_task_set_workers" => "mote_entry_task_set_workers");
 
     stub_w64_3!("mote_alloc_array" => "mote_entry_alloc_array");
     stub_w64_3!("mote_channel_new" => "mote_entry_channel_new");
@@ -222,6 +239,7 @@ mod stubs {
     stub_w64_4!("mote_native_blocking" => "mote_entry_native_blocking");
 
     stub_w64_5!("mote_task_spawn" => "mote_entry_task_spawn");
+    stub_w64_5!("mote_thread_spawn" => "mote_entry_thread_spawn");
 }
 
 /// The symbols as compiled code sees them.
@@ -266,6 +284,15 @@ pub(crate) mod symbols {
         pub fn mote_undefer(context: *mut TaskContext);
         pub fn mote_scope_end_error(context: *mut TaskContext, token: u64) -> usize;
         pub fn mote_native_blocking(context: *mut TaskContext, thunk: usize, buffer: usize, words: i64);
+        pub fn mote_thread_spawn(context: *mut TaskContext, ty: u32, thunk: usize, closure: usize, config_ptr: usize) -> usize;
+        pub fn mote_thread_join(context: *mut TaskContext, handle: usize) -> u64;
+        pub fn mote_thread_ready(context: *mut TaskContext, handle: usize) -> u64;
+        pub fn mote_thread_message(context: *mut TaskContext, handle: usize) -> usize;
+        pub fn mote_thread_yield(context: *mut TaskContext);
+        pub fn mote_thread_current_id(context: *mut TaskContext) -> u64;
+        pub fn mote_thread_is_main(context: *mut TaskContext) -> u64;
+        pub fn mote_thread_available_parallelism(context: *mut TaskContext) -> i64;
+        pub fn mote_task_set_workers(context: *mut TaskContext, count: i64) -> u64;
     }
 }
 
@@ -310,7 +337,32 @@ pub fn address(entry: Entry) -> usize {
         Entry::Undefer => mote_undefer as *const () as usize,
         Entry::ScopeEndError => mote_scope_end_error as *const () as usize,
         Entry::NativeBlocking => mote_native_blocking as *const () as usize,
+        Entry::ThreadSpawn => mote_thread_spawn as *const () as usize,
+        Entry::ThreadJoin => mote_thread_join as *const () as usize,
+        Entry::ThreadReady => mote_thread_ready as *const () as usize,
+        Entry::ThreadMessage => mote_thread_message as *const () as usize,
+        Entry::ThreadYield => mote_thread_yield as *const () as usize,
+        Entry::ThreadCurrentId => mote_thread_current_id as *const () as usize,
+        Entry::ThreadIsMain => mote_thread_is_main as *const () as usize,
+        Entry::ThreadAvailableParallelism => mote_thread_available_parallelism as *const () as usize,
+        Entry::TaskSetWorkers => mote_task_set_workers as *const () as usize,
+        Entry::CurrentContext => mote_current_context as *const () as usize,
     }
+}
+
+/// Returns the active `TaskContext*` for the calling Mote thread, or aborts on a foreign thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mote_current_context() -> *mut TaskContext {
+    let os_ctx = crate::state::current_os_context();
+    if !os_ctx.is_null() {
+        return os_ctx;
+    }
+    let sched_ctx = mote_scheduler::current_context();
+    if !sched_ctx.is_null() && unsafe { (*sched_ctx).runtime != 0 } {
+        return sched_ctx;
+    }
+    eprintln!("fatal: extern \"C\" fn callback invoked from a non-Mote thread");
+    std::process::abort();
 }
 
 fn report(kind: FaultKind, message: String, site: Option<u32>, span: Option<(u32, u32)>, fp: usize, pc: usize) -> FaultReport {
@@ -512,6 +564,7 @@ fn handle_object(runtime: &Runtime, context: *mut TaskContext, reference: usize,
                 HandleKind::Mutex => "a mutex",
                 HandleKind::Once => "a once",
                 HandleKind::Port => "a port",
+                HandleKind::Thread => "a thread",
                 _ => "a channel",
             };
             misuse(runtime, context, format!("{call} call on a value that is not a {wanted:?}"), fp, pc)
@@ -734,6 +787,89 @@ extern "C" fn mote_entry_port_ref(context: *mut TaskContext, port: usize, fp: us
     // SAFETY: as above.
     let runtime = unsafe { Runtime::of(context) };
     runtime.port_ref(handle_object(runtime, context, port, HandleKind::Port, fp, pc))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mote_entry_thread_spawn(context: *mut TaskContext, ty: u32, thunk: usize, closure: usize, config_ptr: usize, fp: usize, pc: usize) -> usize {
+    // SAFETY: as above.
+    let runtime = unsafe { Runtime::of(context) };
+    if !runtime.heap().table().get_raw(ty).is_some_and(|info| matches!(info.kind, Kind::Handle(HandleKind::Thread, _))) {
+        misuse(runtime, context, format!("a thread of type {ty}, which is not a thread type"), fp, pc);
+    }
+    let (name, stack_size) = if config_ptr != 0 {
+        // SAFETY: `config_ptr` points to a 16-byte stack slot `[name_ref: usize, stack_size: i64]`.
+        let (name_ref, stack_size) = unsafe { (*(config_ptr as *const usize), *(config_ptr as *const i64).add(1)) };
+        let name = (name_ref != 0).then(|| string_text(runtime, name_ref));
+        (name, stack_size)
+    } else {
+        (None, 0)
+    };
+    // SAFETY: compiled code passes the address of the function it made for the thread type, which has the signature of a `TaskBody`.
+    let body: TaskBody = unsafe { std::mem::transmute::<usize, TaskBody>(thunk) };
+    // SAFETY: as above.
+    let context = unsafe { &mut *context };
+    match runtime.thread_spawn(context, TypeId::from_raw(ty), body, closure, name, stack_size) {
+        Ok(handle) => handle.address(),
+        Err(failure) => channel_failed(runtime, context, failure, fp, pc),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mote_entry_thread_join(context: *mut TaskContext, handle: usize, fp: usize, pc: usize) -> u64 {
+    // SAFETY: as above.
+    let runtime = unsafe { Runtime::of(context) };
+    let thread = handle_object(runtime, context, handle, HandleKind::Thread, fp, pc);
+    // SAFETY: as above.
+    runtime.thread_join(unsafe { &mut *context }, Top { fp, pc }, thread)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mote_entry_thread_ready(context: *mut TaskContext, handle: usize, fp: usize, pc: usize) -> u64 {
+    // SAFETY: as above.
+    let runtime = unsafe { Runtime::of(context) };
+    u64::from(runtime.thread_is_finished(handle_object(runtime, context, handle, HandleKind::Thread, fp, pc)))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mote_entry_thread_message(context: *mut TaskContext, handle: usize, fp: usize, pc: usize) -> usize {
+    // SAFETY: as above.
+    let runtime = unsafe { Runtime::of(context) };
+    let text = runtime.thread_message(handle_object(runtime, context, handle, HandleKind::Thread, fp, pc));
+    // SAFETY: as above.
+    let context = unsafe { &mut *context };
+    match runtime.alloc_string(context, &text) {
+        Ok(string) => string.address(),
+        Err(Full) => runtime.stop(context, report(FaultKind::MemoryLimit, FaultKind::MemoryLimit.message().to_string(), None, None, fp, pc)),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mote_entry_thread_yield(_context: *mut TaskContext, _fp: usize, _pc: usize) {
+    Runtime::thread_yield();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mote_entry_thread_current_id(_context: *mut TaskContext, _fp: usize, _pc: usize) -> u64 {
+    Runtime::thread_current_id()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mote_entry_thread_is_main(context: *mut TaskContext, _fp: usize, _pc: usize) -> u64 {
+    // SAFETY: as above.
+    let runtime = unsafe { Runtime::of(context) };
+    u64::from(runtime.thread_is_main())
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mote_entry_thread_available_parallelism(_context: *mut TaskContext, _fp: usize, _pc: usize) -> i64 {
+    Runtime::thread_available_parallelism()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mote_entry_task_set_workers(context: *mut TaskContext, count: i64, _fp: usize, _pc: usize) -> u64 {
+    // SAFETY: as above.
+    let runtime = unsafe { Runtime::of(context) };
+    u64::from(runtime.set_workers(count))
 }
 
 fn allocate(context: *mut TaskContext, ty: u32, count: u64, array: bool, fp: usize, pc: usize) -> usize {
@@ -1027,7 +1163,7 @@ mod tests {
         let (_runtime, context, ty) = start(1 << 30);
         let address = context as *mut TaskContext as usize;
         let (channel, receiver, sender) = (ty.channel.raw(), ty.receiver.raw(), ty.sender.raw());
-        let got = mote_scheduler::Scheduler::new(mote_scheduler::Config::seeded(1)).expect("a scheduler").run(move || {
+        let got = mote_scheduler::Scheduler::new(mote_scheduler::Config { workers: 1, slice: std::time::Duration::ZERO, cold_after: None, ..mote_scheduler::Config::new() }).expect("a scheduler").run(move || {
             let context = address as *mut TaskContext;
             let mut out = 0i64;
             // SAFETY: the context is attached to a live runtime and the address is of a live integer.

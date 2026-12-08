@@ -28,6 +28,9 @@ pub const BOX_VALUE_OFFSET: u32 = 8;
 /// Where the payload word of a union pair starts, after the type-id word.
 pub const PAIR_PAYLOAD_OFFSET: u32 = 8;
 
+/// Where the data word of a trait object starts, after the vtable pointer.
+pub const TRAIT_OBJ_DATA_OFFSET: u32 = 8;
+
 /// The size and alignment of a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {

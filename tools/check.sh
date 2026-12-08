@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs every check of the repository: pins, tasks.md, clippy with warnings denied, and the tests.
+# Runs every check of the repository: pins, llms-full.txt, clippy with warnings denied, and the tests.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -14,6 +14,6 @@ git ls-files --error-unmatch Cargo.lock > /dev/null
 grep -qx 'channel = "stable"' rust-toolchain.toml
 grep -qx 'components = \["clippy"\]' rust-toolchain.toml
 
-tools/verify-tasks.sh
+tools/llms-full.sh --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --no-fail-fast

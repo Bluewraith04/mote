@@ -3,11 +3,10 @@
 use std::io::Write;
 
 use mote_abi::{
-    CodeTable, DebugTable, FaultTable, LinkImage, Meta, TaskContext, TypeImage, DIRECTORY_CODE, DIRECTORY_DEBUG, DIRECTORY_FAILURE, DIRECTORY_FAULTS, DIRECTORY_FLAGS, DIRECTORY_FLAG_SINGLE_THREADED, DIRECTORY_INITS,
+    CodeTable, DebugTable, FaultTable, LinkImage, Meta, TaskContext, TypeImage, DIRECTORY_CODE, DIRECTORY_DEBUG, DIRECTORY_FAILURE, DIRECTORY_FAULTS, DIRECTORY_INITS,
     DIRECTORY_LINK, DIRECTORY_META, DIRECTORY_NATIVES, DIRECTORY_TYPES, DIRECTORY_WORDS, DIRECTORY_WORDS_OF_CODE,
 };
 
-use crate::args::Args;
 use crate::exec::Image;
 use crate::loader::{init_linked, load, prefer_beside};
 use crate::{CodeMap, FunctionInfo, GlobalRoot, HeapConfig};
@@ -19,8 +18,18 @@ unsafe extern "C" {
     safe fn mote_run(context: *mut TaskContext);
 }
 
-/// The exit code of a command line that does not follow the usage.
-const USAGE: i32 = 2;
+/// The program's `main`, which the C start-up code calls.
+#[unsafe(no_mangle)]
+pub extern "C" fn main() -> i32 {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match execute(arguments) {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("error: {message}");
+            1
+        }
+    }
+}
 
 /// The bytes at an address of the object file.
 ///
@@ -36,7 +45,7 @@ fn damaged(what: &str, error: impl std::fmt::Display) -> String {
 }
 
 /// Runs the program and gives the exit code.
-fn execute(args: Args) -> Result<i32, String> {
+fn execute(args: Vec<String>) -> Result<i32, String> {
     // SAFETY: the directory was written by the compiler, and its tables live as long as the executable.
     let (types, faults, code, meta, link, debug) = unsafe { (table(DIRECTORY_TYPES), table(DIRECTORY_FAULTS), table(DIRECTORY_CODE), table(DIRECTORY_META), table(DIRECTORY_LINK), table(DIRECTORY_DEBUG)) };
     let types = TypeImage::from_bytes(types).map_err(|error| damaged("type", error))?.table;
@@ -75,9 +84,8 @@ fn execute(args: Args) -> Result<i32, String> {
     // SAFETY: the compiler wrote a word for each library linked in.
     init_linked(unsafe { std::slice::from_raw_parts(mote_tables[DIRECTORY_INITS] as *const usize, mote_tables[DIRECTORY_INITS + 1]) });
     let failure = mote_tables[DIRECTORY_FAILURE];
-    let single_threaded = (mote_tables[DIRECTORY_FLAGS] & DIRECTORY_FLAG_SINGLE_THREADED) != 0;
-    let scheduler = args.seed.map_or_else(mote_scheduler::Config::new, mote_scheduler::Config::seeded);
-    let image = Image { run: mote_run, types, faults, meta, code: map, failure: (failure != 0).then_some(failure), heap: HeapConfig::default(), scheduler, feeds: args.feeds, args: args.program, sink: Some(Box::new(std::io::stdout())), single_threaded };
+    let scheduler = mote_scheduler::Config::new();
+    let image = Image { run: mote_run, types, faults, meta, code: map, failure: (failure != 0).then_some(failure), heap: HeapConfig::default(), scheduler, args, sink: Some(Box::new(std::io::stdout())) };
     let ran = image.run();
     let _ = std::io::stdout().flush();
     Ok(match (ran.fault, ran.err) {
@@ -93,22 +101,4 @@ fn execute(args: Args) -> Result<i32, String> {
     })
 }
 
-/// The program's `main`, which the C start-up code calls.
-#[unsafe(no_mangle)]
-pub extern "C" fn main() -> i32 {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let args = match crate::args::parse(&arguments) {
-        Ok(args) => args,
-        Err(message) => {
-            eprintln!("error: {message}");
-            return USAGE;
-        }
-    };
-    match execute(args) {
-        Ok(code) => code,
-        Err(message) => {
-            eprintln!("error: {message}");
-            1
-        }
-    }
-}
+

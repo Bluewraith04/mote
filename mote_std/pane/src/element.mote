@@ -1,4 +1,4 @@
-// The element of a view: what it shows, how it looks, and what a click on it does to the state.
+// The element of a view: what it shows, how it looks, and what a click on it emits or runs.
 import Font from .theme
 
 /// What an element is.
@@ -10,30 +10,99 @@ pub enum ElementKind {
     Spacer
 }
 
-/// One layout attribute of an element, as the layout reads it.
-pub struct Attr {
-    pub name: String
-    pub value: String
+/// What happens when an element is clicked.
+pub enum ClickHandler {
+    Msg(Any)
+    Action(fn(Any) -> Any)
+    Tap(fn() -> Null)
 }
 
-fn digit(n: Int) -> String {
-    return "0123456789abcdef".slice(n, n + 1).to_string()
+/// Typed layout and visual style for an element.
+pub struct Style {
+    pub var width_kind: Int
+    pub var width_val: Int
+    pub var height_kind: Int
+    pub var height_val: Int
+    pub var pad_left: Int
+    pub var pad_top: Int
+    pub var pad_right: Int
+    pub var pad_bottom: Int
+    pub var gap: Int
+    pub var align_x: Int
+    pub var align_y: Int
+    pub var bg: Int
+    pub var text_color: Int
+    pub var radius: Int
+    pub var border_width: Int
+    pub var border_color: Int
+    pub var font_size: Int
+    pub var font_id: Int
+    pub var wrap_none: Bool
+    pub var line_height: Int
+    pub var clips: Bool
 }
 
-// A colour 0xRRGGBBAA as `#rrggbbaa`.
-fn color_text(color: Int) -> String {
-    var rest = color
-    var text = ""
-    for _ in 0..8 {
-        text = digit(rest % 16) + text
-        rest = rest / 16
+/// Default unset style for a newly created element.
+pub fn default_style() -> Style {
+    return Style {
+        width_kind: -1,
+        width_val: 0,
+        height_kind: -1,
+        height_val: 0,
+        pad_left: 0,
+        pad_top: 0,
+        pad_right: 0,
+        pad_bottom: 0,
+        gap: 0,
+        align_x: 0,
+        align_y: 0,
+        bg: -1,
+        text_color: -1,
+        radius: 0,
+        border_width: 0,
+        border_color: 0,
+        font_size: 0,
+        font_id: -1,
+        wrap_none: false,
+        line_height: 0,
+        clips: false
     }
-    return "#" + text
 }
 
-fn color_value(color: Int | String) -> String {
-    if color is String { return color }
-    return color_text(color)
+fn hex_digit(code: Int) -> Int {
+    if code >= 48 && code <= 57 { return code - 48 }
+    if code >= 97 && code <= 102 { return code - 87 }
+    if code >= 65 && code <= 70 { return code - 55 }
+    return -1
+}
+
+/// Parses `0xRRGGBBAA` or a CSS colour string (`#rgb`, `#rrggbb`, `#rrggbbaa`, or named colour).
+pub fn parse_color(color: Int | String) -> Int? {
+    if color is Int { return color }
+    if color == "black" { return 0x000000ff }
+    if color == "white" { return 0xffffffff }
+    if color == "red" { return 0xff0000ff }
+    if color == "green" { return 0x008000ff }
+    if color == "blue" { return 0x0000ffff }
+    if color == "gray" { return 0x808080ff }
+    if color == "transparent" { return 0x00000000 }
+    let codes = color.bytes()
+    if codes.len() == 0 || codes[0] as Int != 35 { return null }
+    var digits: List<Int> = []
+    for at in 1..codes.len() {
+        let value = hex_digit(codes[at] as Int)
+        if value < 0 { return null }
+        digits.push(value)
+    }
+    if digits.len() == 3 {
+        return ((digits[0] * 17) * 16777216) + ((digits[1] * 17) * 65536) + ((digits[2] * 17) * 256) + 255
+    }
+    if digits.len() != 6 && digits.len() != 8 { return null }
+    var packed = 0
+    for at in 0..6 { packed = packed * 16 + digits[at] }
+    packed = packed * 256
+    packed = packed + (if digits.len() == 8 { digits[6] * 16 + digits[7] } else { 255 })
+    return packed
 }
 
 /// A part of a view. Every modifier answers a changed copy, so they chain: `pane.text("Done").color(0x16a34aff).size(20)`.
@@ -41,60 +110,103 @@ pub class Element {
     pub var kind: ElementKind
     pub var label: String
     pub var kids: List<Element>
-    pub var attrs: List<Attr>
+    pub var style: Style
+    pub var id_name: String
     pub var grows: Bool
     pub var outer: Int
-    pub var click: ((Any) -> Any)?
+    pub var click: ClickHandler?
+    pub var error: String
 
-    // Another element of the same parts, which a modifier then changes.
     fn copy(self) -> Element {
-        return Element { kind: self.kind, label: self.label, kids: self.kids, attrs: self.attrs, grows: self.grows, outer: self.outer, click: self.click }
+        return Element {
+            kind: self.kind,
+            label: self.label,
+            kids: self.kids,
+            style: self.style,
+            id_name: self.id_name,
+            grows: self.grows,
+            outer: self.outer,
+            click: self.click,
+            error: self.error
+        }
     }
 
-    // The element with one attribute set, replacing an earlier value.
-    fn attr(self, name: String, value: String) -> Element {
+    fn fail(self, message: String) -> Element {
         var made = self.copy()
-        var attrs: List<Attr> = []
-        for each in self.attrs {
-            if each.name != name { attrs.push(each) }
-        }
-        attrs.push(Attr { name: name, value: value })
-        made.attrs = attrs
+        if made.error == "" { made.error = message }
         return made
     }
 
     /// Space inside, in pixels.
-    pub fn pad(self, px: Int) -> Element { return self.attr("padding", "${px}") }
+    pub fn pad(self, px: Int) -> Element { return self.pad_edges(px, px, px, px) }
 
     /// Space inside: `across` on the left and right, `down` above and below.
-    pub fn pad_xy(self, across: Int, down: Int) -> Element { return self.attr("padding", "${across} ${down}") }
+    pub fn pad_xy(self, across: Int, down: Int) -> Element { return self.pad_edges(across, down, across, down) }
 
     /// Space inside on all four sides (`left`, `top`, `right`, `bottom`).
     pub fn pad_edges(self, left: Int, top: Int, right: Int, bottom: Int) -> Element {
-        return self.attr("padding", "${left} ${top} ${right} ${bottom}")
+        if left < 0 || top < 0 || right < 0 || bottom < 0 {
+            return self.fail("pane: padding must be non-negative")
+        }
+        var made = self.copy()
+        made.style.pad_left = left
+        made.style.pad_top = top
+        made.style.pad_right = right
+        made.style.pad_bottom = bottom
+        return made
     }
 
     /// Space outside, in pixels; a click in it misses the element.
     pub fn margin(self, px: Int) -> Element {
+        if px < 0 { return self.fail("pane: margin must be non-negative") }
         var made = self.copy()
         made.outer = px
         return made
     }
 
     /// Space between the children, in pixels.
-    pub fn gap(self, px: Int) -> Element { return self.attr("gap", "${px}") }
+    pub fn gap(self, px: Int) -> Element {
+        if px < 0 { return self.fail("pane: gap must be non-negative") }
+        var made = self.copy()
+        made.style.gap = px
+        return made
+    }
 
     /// A width in pixels.
-    pub fn width(self, px: Int) -> Element { return self.attr("width", "${px}") }
+    pub fn width(self, px: Int) -> Element {
+        if px < 0 { return self.fail("pane: width must be non-negative") }
+        var made = self.copy()
+        made.style.width_kind = 2
+        made.style.width_val = px
+        return made
+    }
 
     /// A height in pixels.
-    pub fn height(self, px: Int) -> Element { return self.attr("height", "${px}") }
+    pub fn height(self, px: Int) -> Element {
+        if px < 0 { return self.fail("pane: height must be non-negative") }
+        var made = self.copy()
+        made.style.height_kind = 2
+        made.style.height_val = px
+        return made
+    }
 
     /// A width as a percentage (0..100) of the parent.
-    pub fn width_pct(self, pct: Int) -> Element { return self.attr("width", "${pct}%") }
+    pub fn width_pct(self, pct: Int) -> Element {
+        if pct < 0 || pct > 100 { return self.fail("pane: width percent must be 0..100") }
+        var made = self.copy()
+        made.style.width_kind = 3
+        made.style.width_val = pct * 10
+        return made
+    }
 
     /// A height as a percentage (0..100) of the parent.
-    pub fn height_pct(self, pct: Int) -> Element { return self.attr("height", "${pct}%") }
+    pub fn height_pct(self, pct: Int) -> Element {
+        if pct < 0 || pct > 100 { return self.fail("pane: height percent must be 0..100") }
+        var made = self.copy()
+        made.style.height_kind = 3
+        made.style.height_val = pct * 10
+        return made
+    }
 
     /// Takes the room the parent leaves along its own axis, or both ways at the top.
     pub fn grow(self) -> Element {
@@ -104,31 +216,60 @@ pub class Element {
     }
 
     /// The background, as `0xRRGGBBAA` or a CSS colour string (`"#rrggbb"`, `"white"`, ...).
-    pub fn bg(self, color: Int | String) -> Element { return self.attr("background", color_value(color)) }
+    pub fn bg(self, color: Int | String) -> Element {
+        let parsed = parse_color(color)
+        if parsed == null { return self.fail("pane: invalid background colour") }
+        var made = self.copy()
+        made.style.bg = parsed
+        return made
+    }
 
     /// The colour of the text in the element and under it, as `0xRRGGBBAA` or a CSS colour string.
-    pub fn color(self, color: Int | String) -> Element { return self.attr("color", color_value(color)) }
+    pub fn color(self, color: Int | String) -> Element {
+        let parsed = parse_color(color)
+        if parsed == null { return self.fail("pane: invalid text colour") }
+        var made = self.copy()
+        made.style.text_color = parsed
+        return made
+    }
 
     /// The corner radius, in pixels.
-    pub fn radius(self, px: Int) -> Element { return self.attr("radius", "${px}") }
+    pub fn radius(self, px: Int) -> Element {
+        if px < 0 { return self.fail("pane: radius must be non-negative") }
+        var made = self.copy()
+        made.style.radius = px
+        return made
+    }
 
     /// A border of `px` pixels in a colour (`0xRRGGBBAA` or CSS colour string).
     pub fn border(self, px: Int, color: Int | String) -> Element {
-        return self.attr("border", "${px} ${color_value(color)}")
+        if px < 0 { return self.fail("pane: border width must be non-negative") }
+        let parsed = parse_color(color)
+        if parsed == null { return self.fail("pane: invalid border colour") }
+        var made = self.copy()
+        made.style.border_width = px
+        made.style.border_color = parsed
+        return made
     }
 
     /// The text height in the element and under it, in pixels.
-    pub fn size(self, px: Int) -> Element { return self.attr("size", "${px}") }
+    pub fn size(self, px: Int) -> Element {
+        if px <= 0 { return self.fail("pane: size must be above 0") }
+        var made = self.copy()
+        made.style.font_size = px
+        return made
+    }
 
     /// The typeface used by text in the element and under it.
     pub fn font(self, face: Font) -> Element {
-        let name = match face {
-            Sans => "sans"
-            Bold => "bold"
-            Serif => "serif"
-            Mono => "mono"
+        var made = self.copy()
+        made.style.font_id = match face {
+            Sans => 0
+            Bold => 1
+            Serif => 2
+            Mono => 3
         }
-        return self.attr("font", name)
+        return made
     }
 
     /// Bold typeface shorthand.
@@ -141,68 +282,129 @@ pub class Element {
     pub fn mono(self) -> Element { return self.font(Font.Mono) }
 
     /// Text wrapping mode (`"words"` or `"none"`).
-    pub fn wrap(self, mode: String) -> Element { return self.attr("wrap", mode) }
+    pub fn wrap(self, mode: String) -> Element {
+        if mode != "words" && mode != "none" { return self.fail("pane: wrap expected words or none") }
+        var made = self.copy()
+        made.style.wrap_none = mode == "none"
+        return made
+    }
 
     /// Disables text wrapping (`wrap="none"`).
-    pub fn nowrap(self) -> Element { return self.attr("wrap", "none") }
+    pub fn nowrap(self) -> Element {
+        var made = self.copy()
+        made.style.wrap_none = true
+        return made
+    }
 
     /// Line height in pixels.
-    pub fn line_height(self, px: Int) -> Element { return self.attr("line-height", "${px}") }
+    pub fn line_height(self, px: Int) -> Element {
+        if px < 0 { return self.fail("pane: line-height must be non-negative") }
+        var made = self.copy()
+        made.style.line_height = px
+        return made
+    }
 
     /// Clips children outside this element's bounds.
-    pub fn clip(self) -> Element { return self.attr("clip", "true") }
+    pub fn clip(self) -> Element {
+        var made = self.copy()
+        made.style.clips = true
+        return made
+    }
 
     /// Horizontal child/text alignment (`"left"`, `"center"`, `"right"`).
     pub fn align_x(self, align: String) -> Element {
-        if self.kind == ElementKind.Text { return self.attr("align", align) }
-        return self.attr("align-x", align)
+        var code = 0
+        if align == "center" { code = 1 }
+        else if align == "right" { code = 2 }
+        else if align != "left" { return self.fail("pane: align_x expected left, center or right") }
+        var made = self.copy()
+        made.style.align_x = code
+        return made
     }
 
     /// Vertical child alignment (`"top"`, `"middle"`, `"bottom"`).
-    pub fn align_y(self, align: String) -> Element { return self.attr("align-y", align) }
+    pub fn align_y(self, align: String) -> Element {
+        var code = 0
+        if align == "middle" { code = 1 }
+        else if align == "bottom" { code = 2 }
+        else if align != "top" { return self.fail("pane: align_y expected top, middle or bottom") }
+        var made = self.copy()
+        made.style.align_y = code
+        return made
+    }
 
     /// The children, or the text, in the middle across and down.
     pub fn center(self) -> Element {
-        if self.kind == ElementKind.Text { return self.attr("align", "center") }
-        return self.attr("align-x", "center").attr("align-y", "middle")
+        var made = self.copy()
+        made.style.align_x = 1
+        if self.kind != ElementKind.Text { made.style.align_y = 1 }
+        return made
     }
 
     /// The children in the middle down, whatever their height.
-    pub fn middle(self) -> Element { return self.attr("align-y", "middle") }
+    pub fn middle(self) -> Element {
+        var made = self.copy()
+        made.style.align_y = 1
+        return made
+    }
 
     /// Left-aligns children (or text).
-    pub fn left(self) -> Element { return self.align_x("left") }
+    pub fn left(self) -> Element {
+        var made = self.copy()
+        made.style.align_x = 0
+        return made
+    }
 
     /// Right-aligns children (or text).
-    pub fn right(self) -> Element { return self.align_x("right") }
+    pub fn right(self) -> Element {
+        var made = self.copy()
+        made.style.align_x = 2
+        return made
+    }
 
     /// Top-aligns children.
-    pub fn top(self) -> Element { return self.align_y("top") }
+    pub fn top(self) -> Element {
+        var made = self.copy()
+        made.style.align_y = 0
+        return made
+    }
 
     /// Bottom-aligns children.
-    pub fn bottom(self) -> Element { return self.align_y("bottom") }
+    pub fn bottom(self) -> Element {
+        var made = self.copy()
+        made.style.align_y = 2
+        return made
+    }
 
     /// A name for the element, which its area in the layout carries.
-    pub fn id(self, name: String) -> Element { return self.attr("id", name) }
-
-    /// Runs when the element, or something in it that handles no click, is clicked. The handler is a function over `var` state, or a lambda whose parameter says the type: `|var s: Counter| { s.count += 1 }`.
-    pub fn on_click<S>(self, run: (var S) -> Null) -> Element {
+    pub fn id(self, name: String) -> Element {
         var made = self.copy()
-        made.click = |boxed: Any| -> Any {
+        made.id_name = name
+        return made
+    }
+
+    /// Emits a typed message `msg` to `App.update` when clicked.
+    pub fn on_click<M>(self, msg: M) -> Element {
+        var made = self.copy()
+        made.click = ClickHandler.Msg(msg)
+        return made
+    }
+
+    /// Runs a state-mutating callback when clicked (for `App.simple`).
+    pub fn on_action<S>(self, run: fn(var S) -> Null) -> Element {
+        var made = self.copy()
+        made.click = ClickHandler.Action(|boxed: Any| -> Any {
             var state = boxed.to<S>()!
             run(state)
             return state
-        }
+        })
         return made
     }
 
     /// Runs a zero-argument action when clicked (useful when capturing channels or handles without state parameters).
-    pub fn on_tap(self, run: () -> Null) -> Element {
+    pub fn on_tap(self, run: fn() -> Null) -> Element {
         var made = self.copy()
-        made.click = |boxed: Any| -> Any {
-            run()
-            return boxed
-        }
+        made.click = ClickHandler.Tap(run)
         return made
     }
 }

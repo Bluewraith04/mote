@@ -1,4 +1,4 @@
-fn forever(f: (Int) -> Int, n: Int) -> Int {
+fn forever(f: fn(Int) -> Int, n: Int) -> Int {
     return f(n) + forever(f, n + 1)
 }
 

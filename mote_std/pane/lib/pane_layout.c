@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { OP_WIDTH = 24, CMD_WIDTH = 12, BOX_WIDTH = 6 };
+enum { OP_WIDTH = 24, CMD_WIDTH = 12, BOX_WIDTH = 7 };
 enum { OP_OPEN = 1, OP_TEXT = 2, OP_CLOSE = 3 };
 enum { CMD_RECT = 1, CMD_TEXT = 2, CMD_BORDER = 3, CMD_CLIP = 4, CMD_UNCLIP = 5 };
 
@@ -122,6 +122,9 @@ EXPORT int64_t pane_layout(const int64_t *ops, int64_t ops_length, const uint8_t
                 Clay_String name = {false, (int32_t)op[18], (const char *)strings + op[17]};
                 declaration.id = Clay__HashString(name, 0, 0);
                 named++;
+            } else if (op[20] > 0) {
+                declaration.id = Clay__HashNumber((uint32_t)op[20], 0x70616e65u);
+                named++;
             }
             if (op[19]) declaration.clip = (Clay_ClipElementConfig){true, true, {0, 0}};
             Clay__OpenElement();
@@ -188,13 +191,15 @@ EXPORT int64_t pane_layout(const int64_t *ops, int64_t ops_length, const uint8_t
     info[0] = list.length;
     info[1] = text_bytes;
     info[2] = named;
-    // Every element with an id: where it ended up.
+    // Every element with an id or handler: where it ended up.
     int64_t found = 0;
     for (int64_t at = 0; at + OP_WIDTH <= ops_length; at += OP_WIDTH) {
         const int64_t *op = ops + at;
-        if (op[0] != OP_OPEN || op[18] <= 0) continue;
-        Clay_String name = {false, (int32_t)op[18], (const char *)strings + op[17]};
-        Clay_ElementData data = Clay_GetElementData(Clay__HashString(name, 0, 0));
+        if (op[0] != OP_OPEN || (op[18] <= 0 && op[20] <= 0)) continue;
+        Clay_ElementId eid = op[18] > 0
+            ? Clay__HashString((Clay_String){false, (int32_t)op[18], (const char *)strings + op[17]}, 0, 0)
+            : Clay__HashNumber((uint32_t)op[20], 0x70616e65u);
+        Clay_ElementData data = Clay_GetElementData(eid);
         if ((found + 1) * BOX_WIDTH <= boxes_length) {
             int64_t *row = boxes + found * BOX_WIDTH;
             row[0] = op[17];
@@ -203,6 +208,7 @@ EXPORT int64_t pane_layout(const int64_t *ops, int64_t ops_length, const uint8_t
             row[3] = (int64_t)(data.boundingBox.y + 0.5f);
             row[4] = (int64_t)(data.boundingBox.width + 0.5f);
             row[5] = (int64_t)(data.boundingBox.height + 0.5f);
+            row[6] = op[20];
         }
         found++;
     }

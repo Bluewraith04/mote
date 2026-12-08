@@ -1,0 +1,67 @@
+// Bind group layouts and bind groups.
+
+import std.traits.Closeable
+import { prism_bind_group_free, prism_bind_group_layout_free } from ._lib
+
+/// Native `wgpu::BindGroupLayout` handle.
+pub class BindGroupLayout: (Closeable) {
+    handle: Int
+    closed: AtomicBool
+
+    pub fn from_raw(handle: Int) -> BindGroupLayout {
+        return BindGroupLayout { handle: handle, closed: AtomicBool.new(false) }
+    }
+
+    pub fn raw(self) -> Int { return self.handle }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            if self.handle != 0 {
+                let _ = prism_bind_group_layout_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}
+
+/// Native `wgpu::BindGroup` handle.
+pub class BindGroup: (Closeable) {
+    handle: Int
+    closed: AtomicBool
+
+    pub fn from_raw(handle: Int) -> BindGroup {
+        return BindGroup { handle: handle, closed: AtomicBool.new(false) }
+    }
+
+    pub fn raw(self) -> Int { return self.handle }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            if self.handle != 0 {
+                let _ = prism_bind_group_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}
+
+pub const BIND_RES_BUFFER: Int = 0
+pub const BIND_RES_TEXTURE: Int = 1
+pub const BIND_RES_SAMPLER: Int = 2
+
+/// One buffer binding entry for creating a `BindGroup`.
+pub struct BufferBinding {
+    pub binding: Int
+    pub buffer_handle: Int
+    pub offset: Int
+    pub size: Int
+}
+
+/// One typed resource binding entry (buffer, texture, or sampler) for `Device.bind_group_ex`.
+pub struct ResourceBinding {
+    pub binding: Int
+    pub kind: Int
+    pub handle: Int
+    pub offset: Int
+    pub size: Int
+}

@@ -55,7 +55,7 @@ pub struct Url {
 }
 
 /// Splits `http://`, `https://`, `ws://` and `wss://` addresses; the port defaults to 80 or 443.
-pub fn parse_url(text: String) -> Result<Url, Error> {
+pub fn parse_url(text: String) -> Result<Url, StdError> {
     let scheme_end = text.find("://")
     if scheme_end == null { return Err(invalid("${text}: no scheme")) }
     let scheme = text.slice(0, scheme_end).to_string().to_lower()

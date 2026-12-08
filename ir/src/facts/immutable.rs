@@ -24,7 +24,7 @@ impl Immutable {
 fn check(program: &Program, ty: TyId, env: &[GenericArg], open: &mut Vec<(mote_semantics::DefId, Vec<GenericArg>)>) -> bool {
     match program.types.kind(ty) {
         TyKind::Unit | TyKind::Bool | TyKind::String | TyKind::Int(_) | TyKind::Float(_) | TyKind::Error => true,
-        TyKind::Infer(_) | TyKind::Function(_) | TyKind::Array(_) | TyKind::Any => false,
+        TyKind::Infer(_) | TyKind::Function(_) | TyKind::Array(_) | TyKind::Any | TyKind::TraitObj { .. } => false,
         TyKind::Param { index, .. } => env.get(*index as usize).and_then(GenericArg::as_type).is_some_and(|arg| check(program, arg, &[], open)),
         TyKind::FixedArray(inner, _) | TyKind::Optional(inner) => check(program, *inner, env, open),
         TyKind::Tuple(members) | TyKind::Union(members) => members.iter().all(|&member| check(program, member, env, open)),
@@ -36,6 +36,7 @@ fn check(program: &Program, ty: TyId, env: &[GenericArg], open: &mut Vec<(mote_s
                 BuiltinTy::List => false,
                 BuiltinTy::Stream
                 | BuiltinTy::Task
+                | BuiltinTy::Thread
                 | BuiltinTy::Sender
                 | BuiltinTy::Receiver
                 | BuiltinTy::Mutex
@@ -43,7 +44,13 @@ fn check(program: &Program, ty: TyId, env: &[GenericArg], open: &mut Vec<(mote_s
                 | BuiltinTy::AtomicInt
                 | BuiltinTy::AtomicBool
                 | BuiltinTy::PortEnd
-                | BuiltinTy::Pointer => true,
+                | BuiltinTy::Pointer
+                | BuiltinTy::F32x4
+                | BuiltinTy::F64x2
+                | BuiltinTy::I32x4
+                | BuiltinTy::I64x2
+                | BuiltinTy::I16x8
+                | BuiltinTy::I8x16 => true,
             }
         }
         TyKind::Adt { def, args } => {

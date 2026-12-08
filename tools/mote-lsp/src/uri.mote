@@ -1,0 +1,60 @@
+// Converts `file://` URIs to normalized local filesystem paths.
+
+fn hex_val(b: UInt8) -> Int {
+    let c = b as Int
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return 10 + c - 97 }
+    if c >= 65 && c <= 70 { return 10 + c - 65 }
+    return -1
+}
+
+fn is_ascii_alpha(b: UInt8) -> Bool {
+    let c = b as Int
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+fn percent_decode(bytes: [UInt8], start: Int) -> String {
+    var out: List<UInt8> = []
+    var i = start
+    let n = bytes.len()
+    while i < n {
+        if bytes[i] == 37 && i + 2 < n {
+            let hi = hex_val(bytes[i + 1])
+            let lo = hex_val(bytes[i + 2])
+            if hi >= 0 && lo >= 0 {
+                out.push((hi * 16 + lo) as UInt8)
+                i += 3
+                continue
+            }
+        }
+        out.push(bytes[i])
+        i += 1
+    }
+    let decoded = String.from_bytes(out.to_array())
+    if decoded == null { return "" }
+    return decoded
+}
+
+/// Converts a `file://` URI into a local filesystem path (`C:/...` on Windows, `/...` on Linux).
+pub fn uri_to_path(uri: String) -> String {
+    let raw = uri.bytes()
+    // Must start with "file://"
+    if raw.len() < 7 { return uri }
+    if raw[0] != 102 || raw[1] != 105 || raw[2] != 108 || raw[3] != 101 || raw[4] != 58 || raw[5] != 47 || raw[6] != 47 {
+        return uri
+    }
+    var decoded = percent_decode(raw, 7)
+    let dec_bytes = decoded.bytes()
+    // Strip leading '/' before Windows drive letters (`/C:/...` -> `C:/...`).
+    if dec_bytes.len() >= 3 && dec_bytes[0] == 47 && is_ascii_alpha(dec_bytes[1]) && dec_bytes[2] == 58 {
+        var trimmed: List<UInt8> = []
+        var j = 1
+        while j < dec_bytes.len() {
+            trimmed.push(dec_bytes[j])
+            j += 1
+        }
+        let s = String.from_bytes(trimmed.to_array())
+        if s != null { decoded = s }
+    }
+    return decoded
+}

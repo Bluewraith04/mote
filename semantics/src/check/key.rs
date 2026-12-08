@@ -19,7 +19,7 @@ impl Cx<'_> {
         }
         seen.push(ty);
         let inner: Vec<TyId> = match self.program.types.kind(ty).clone() {
-            TyKind::Float(_) | TyKind::Array(_) | TyKind::Any => return Some(ty),
+            TyKind::Float(_) | TyKind::Array(_) | TyKind::Any | TyKind::TraitObj { .. } => return Some(ty),
             TyKind::Builtin { kind: BuiltinTy::List, .. } => return Some(ty),
             TyKind::Param { index, .. } => {
                 let keyed = f.bounds.get(index as usize).is_some_and(|bounds| bounds.iter().any(|bound| self.program.std.key == Some(bound.def)));

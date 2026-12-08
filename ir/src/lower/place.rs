@@ -83,7 +83,7 @@ impl Lowering<'_> {
                 if self.is_collection(base.ty) {
                     return self.collection_call(base.ty, "get", vec![object, *index], place.ty, span).unwrap_or_else(|| self.unsupported(span, "indexing a Map"));
                 }
-                self.b.value(place.ty, Op::Index { object, index: *index }, span)
+                self.b.value(place.ty, Op::Index { object, index: *index, checked: true }, span)
             }
         }
     }
@@ -106,7 +106,7 @@ impl Lowering<'_> {
                     self.unsupported(span, "assigning into a Map");
                 }
             }
-            Kind::Index { base, index } => self.write_through(base, span, |object| Op::SetIndex { object, index: *index, value }),
+            Kind::Index { base, index } => self.write_through(base, span, |object| Op::SetIndex { object, index: *index, value, checked: true }),
         }
     }
 

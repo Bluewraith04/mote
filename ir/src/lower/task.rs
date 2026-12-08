@@ -119,8 +119,8 @@ impl Lowering<'_> {
         }
         seen.push(ty);
         match self.program.types.kind(ty).clone() {
-            TyKind::Array(_) => true,
-            TyKind::Optional(inner) => self.holds_array_in(inner, seen),
+            TyKind::Array(_) | TyKind::TraitObj { .. } => true,
+            TyKind::FixedArray(inner, _) | TyKind::Optional(inner) => self.holds_array_in(inner, seen),
             TyKind::Tuple(items) | TyKind::Union(items) => items.into_iter().any(|item| self.holds_array_in(item, seen)),
             TyKind::Builtin { .. } => false,
             TyKind::Adt { def, args } => {

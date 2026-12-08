@@ -1,0 +1,187 @@
+// Comptime WGSL struct emitter and bind group layout builder.
+
+/// Strips module qualifiers (everything up to and including the last `.`).
+pub fn wgsl_short_name(raw: String) -> String {
+    var last = raw
+    for part in raw.split(".") {
+        if part.len() > 0 {
+            last = part
+        }
+    }
+    return last
+}
+
+/// Maps a Mote type name to its WGSL type name.
+pub fn wgsl_type_name(mote_ty: String) -> String {
+    let short = wgsl_short_name(mote_ty)
+    if short == "Float32" { return "f32" }
+    if short == "Int32" { return "i32" }
+    if short == "UInt32" { return "u32" }
+    if short == "Bool" { return "bool" }
+    if short == "Vec2f" { return "vec2<f32>" }
+    if short == "Vec3f" { return "vec3<f32>" }
+    if short == "Vec4f" { return "vec4<f32>" }
+    if short == "Vec2i" { return "vec2<i32>" }
+    if short == "Vec3i" { return "vec3<i32>" }
+    if short == "Vec4i" { return "vec4<i32>" }
+    if short == "Vec2u" { return "vec2<u32>" }
+    if short == "Vec3u" { return "vec3<u32>" }
+    if short == "Vec4u" { return "vec4<u32>" }
+    if short == "Mat4f" { return "mat4x4<f32>" }
+    return short
+}
+
+/// Emits a WGSL `struct` declaration from a flat Mote `struct` `T` using `@fields(T)`.
+pub fn wgsl_struct<T>(name: String? = null) -> String {
+    comptime if !@is_flat(T) {
+        @compile_error("wgsl_struct<T> requires a flat struct type")
+    }
+    let struct_name = name ?? wgsl_short_name(@type_name(T))
+    var out = "struct " + struct_name + " {\n"
+    comptime for f in @fields(T) {
+        comptime if f.type_name == "Int" || f.type_name == "Float" || f.type_name == "Int64" || f.type_name == "Float64" || f.type_name == "String" {
+            @compile_error("WGSL struct field `" + f.name + "` uses unsupported 64-bit or reference type `" + f.type_name + "`")
+        }
+        out = out + "    " + f.name + ": " + wgsl_type_name(f.type_name) + ",\n"
+    }
+    out = out + "};"
+    return out
+}
+
+/// Validates that `T` is flat and satisfies std140 16-byte uniform struct size alignment.
+pub fn validate_uniform_layout<T>() -> Result<Null, StdError> {
+    comptime if !@is_flat(T) {
+        @compile_error("Uniform struct must be flat")
+    }
+    let sz = @size_of(T)
+    if sz == 0 || (sz % 16) != 0 {
+        return Err(StdError.other("uniform struct `" + @type_name(T) + "` size (${sz} bytes) must be a non-zero multiple of 16 bytes for WGSL std140"))
+    }
+    return Ok(null)
+}
+
+/// Binding visibility / kind constants matching the native C-ABI.
+pub const BIND_UNIFORM: Int = 0
+pub const BIND_STORAGE_READ: Int = 1
+pub const BIND_STORAGE_RW: Int = 2
+pub const BIND_TEXTURE_2D: Int = 3
+pub const BIND_SAMPLER: Int = 4
+pub const BIND_TEXTURE_DEPTH: Int = 5
+pub const BIND_SAMPLER_COMPARE: Int = 6
+pub const BIND_STORAGE_TEX_RW: Int = 7
+pub const BIND_TEXTURE_CUBE: Int = 8
+pub const BIND_TEXTURE_2D_ARRAY: Int = 9
+pub const BIND_TEXTURE_3D: Int = 10
+pub const BIND_TEXTURE_2D_UINT: Int = 11
+
+/// One binding slot in a bind group layout.
+pub struct BindEntryDesc {
+    pub group: Int
+    pub binding: Int
+    pub kind: Int
+    pub name: String
+    pub wgsl_type: String
+    pub struct_def: String?
+}
+
+/// Fluent builder for WGSL binding declarations and native bind group layouts.
+pub class BindLayoutBuilder {
+    pub var group_index: Int
+    pub var items: List<BindEntryDesc>
+
+    pub fn new(group: Int = 0) -> BindLayoutBuilder {
+        return BindLayoutBuilder { group_index: group, items: List.new() }
+    }
+
+    pub fn uniform<T>(var self, binding: Int, name: String) -> BindLayoutBuilder {
+        let sname = wgsl_short_name(@type_name(T))
+        let sdef = wgsl_struct<T>(sname)
+        self.items.push(BindEntryDesc {
+            group: self.group_index,
+            binding: binding,
+            kind: BIND_UNIFORM,
+            name: name,
+            wgsl_type: sname,
+            struct_def: sdef,
+        })
+        return self
+    }
+
+    pub fn storage_read<T>(var self, binding: Int, name: String) -> BindLayoutBuilder {
+        self.items.push(BindEntryDesc {
+            group: self.group_index,
+            binding: binding,
+            kind: BIND_STORAGE_READ,
+            name: name,
+            wgsl_type: "array<" + wgsl_type_name(@type_name(T)) + ">",
+            struct_def: null,
+        })
+        return self
+    }
+
+    pub fn storage_rw<T>(var self, binding: Int, name: String) -> BindLayoutBuilder {
+        self.items.push(BindEntryDesc {
+            group: self.group_index,
+            binding: binding,
+            kind: BIND_STORAGE_RW,
+            name: name,
+            wgsl_type: "array<" + wgsl_type_name(@type_name(T)) + ">",
+            struct_def: null,
+        })
+        return self
+    }
+
+    pub fn texture(var self, binding: Int, name: String) -> BindLayoutBuilder {
+        self.items.push(BindEntryDesc {
+            group: self.group_index,
+            binding: binding,
+            kind: BIND_TEXTURE_2D,
+            name: name,
+            wgsl_type: "texture_2d<f32>",
+            struct_def: null,
+        })
+        return self
+    }
+
+    pub fn sampler(var self, binding: Int, name: String) -> BindLayoutBuilder {
+        self.items.push(BindEntryDesc {
+            group: self.group_index,
+            binding: binding,
+            kind: BIND_SAMPLER,
+            name: name,
+            wgsl_type: "sampler",
+            struct_def: null,
+        })
+        return self
+    }
+
+    pub fn entries(self) -> List<BindEntryDesc> {
+        return self.items
+    }
+
+    pub fn to_wgsl_preamble(self) -> String {
+        var out = ""
+        for entry in self.items {
+            if let Some(sdef) = entry.struct_def {
+                out = out + sdef + "\n\n"
+            }
+        }
+        for entry in self.items {
+            if entry.kind == BIND_UNIFORM {
+                out = out + "@group(${entry.group}) @binding(${entry.binding}) var<uniform> ${entry.name}: ${entry.wgsl_type};\n"
+            } else if entry.kind == BIND_STORAGE_READ {
+                out = out + "@group(${entry.group}) @binding(${entry.binding}) var<storage, read> ${entry.name}: ${entry.wgsl_type};\n"
+            } else if entry.kind == BIND_STORAGE_RW {
+                out = out + "@group(${entry.group}) @binding(${entry.binding}) var<storage, read_write> ${entry.name}: ${entry.wgsl_type};\n"
+            } else {
+                out = out + "@group(${entry.group}) @binding(${entry.binding}) var ${entry.name}: ${entry.wgsl_type};\n"
+            }
+        }
+        return out
+    }
+}
+
+/// Creates a new `BindLayoutBuilder` for bind group `group`.
+pub fn bind_layout(group: Int = 0) -> BindLayoutBuilder {
+    return BindLayoutBuilder.new(group)
+}

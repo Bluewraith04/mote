@@ -35,7 +35,7 @@ fn screen_size(terminal: Terminal, options: Options) -> TermSize {
     }
 }
 
-fn loop_over<S>(var terminal: Terminal, initial: S, view: (S) -> View, update: (S, Input) -> Next<S>, options: Options) -> Result<S, Error> {
+fn loop_over<S>(var terminal: Terminal, initial: S, view: fn(S) -> View, update: fn(S, Input) -> Next<S>, options: Options) -> Result<S, StdError> {
     var state = initial
     var shown: Grid? = null
     var size = screen_size(terminal, options)
@@ -80,11 +80,17 @@ fn loop_over<S>(var terminal: Terminal, initial: S, view: (S) -> View, update: (
 }
 
 /// Runs a program on the terminal until `update` quits: it draws `view(state)`, reads a key, the mouse or a tick, and gives the state and the input to `update`. The terminal is raw, on the alternate screen, with the cursor hidden, and is put back as it was when the program ends or fails.
-pub fn run<S>(var terminal: Terminal, initial: S, view: (S) -> View, update: (S, Input) -> Next<S>, options: Options) -> Result<S, Error> {
+pub fn run<S>(var terminal: Terminal, initial: S, view: fn(S) -> View, update: fn(S, Input) -> Next<S>, options: Options) -> Result<S, StdError> {
     terminal.raw()?
     var start = enter_alternate_screen() + hide_cursor()
     if options.mouse { start = start + enable_mouse() }
-    terminal.write(start)?
+    match terminal.write(start) {
+        Err(e) => {
+            let _ = terminal.close()
+            return Err(e)
+        }
+        Ok(_) => {}
+    }
     let done = loop_over(terminal, initial, view, update, options)
     var finish = reset_style()
     if options.mouse { finish = finish + disable_mouse() }

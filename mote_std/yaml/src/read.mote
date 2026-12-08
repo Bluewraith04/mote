@@ -4,7 +4,7 @@ import { call, invalid } from ._call
 import yaml_parse from ._lib
 
 /// Every document of a YAML stream, in order; an `Err` says the line and column of the first mistake.
-pub fn parse_all(text: String) -> Result<List<Json>, Error> {
+pub fn parse_all(text: String) -> Result<List<Json>, StdError> {
     let bytes = text.bytes()
     let all = parse_json(call(|buffer: [UInt8]| yaml_parse(bytes, buffer))?)?
     var out: List<Json> = []
@@ -19,7 +19,7 @@ pub fn parse_all(text: String) -> Result<List<Json>, Error> {
 }
 
 /// The one document of a text, or `Null` for a text with none; more than one is an `Err`.
-pub fn parse(text: String) -> Result<Json, Error> {
+pub fn parse(text: String) -> Result<Json, StdError> {
     let documents = parse_all(text)?
     if documents.is_empty() { return Ok(Json.Null) }
     if documents.len() > 1 { return Err(invalid("yaml: more than one document")) }
@@ -27,6 +27,6 @@ pub fn parse(text: String) -> Result<Json, Error> {
 }
 
 /// The `T` a text holds, as `json.decode` reads a value.
-pub fn load<T>(text: String) -> Result<T, Error> {
+pub fn load<T>(text: String) -> Result<T, StdError> {
     return decode_json(parse(text)?)
 }

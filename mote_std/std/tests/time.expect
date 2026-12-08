@@ -7,5 +7,7 @@ test "durations compare and show their unit"
 passed
 test "an instant moves by a duration and measures the span"
 passed
+test "durations and instants clone, compare by value and debug-print"
+passed
 test "a sleep moves the clock by at least its duration"
 passed

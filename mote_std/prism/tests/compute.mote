@@ -1,0 +1,186 @@
+import std.mem.Buffer
+import std.test.assert
+import { compute, device } from prism
+
+struct VecParams {
+    n: UInt32
+    _pad0: UInt32 = 0 as UInt32
+    _pad1: UInt32 = 0 as UInt32
+    _pad2: UInt32 = 0 as UInt32
+}
+
+struct GemmParams {
+    m: UInt32
+    n: UInt32
+    k: UInt32
+    alpha: Float32
+}
+
+test "device creation and invalid wgsl error reporting" {
+    with dev = device().unwrap() {
+        assert(dev.adapter_name().len() > 0)
+        let bad = dev.shader_wgsl("this is not valid wgsl @@@")
+        assert(bad.is_err())
+    }
+}
+
+test "gpu compute vector add on Float32 arrays" {
+    let n = 128
+    var ha: [Float32] = [0.0 as Float32; n]
+    var hb: [Float32] = [0.0 as Float32; n]
+    var i = 0
+    while i < n {
+        ha[i] = (i as Float32) * (1.5 as Float32)
+        hb[i] = (i as Float32) * (0.5 as Float32)
+        i += 1
+    }
+
+    let spec = compute(64, 1, 1, |var s| {
+        let p = s.uniform<VecParams>(0, 0)
+        let a = s.storage_read<Float32>(0, 1)
+        let b = s.storage_read<Float32>(0, 2)
+        var out = s.storage_rw<Float32>(0, 3)
+
+        let idx = s.global_invocation_id().x()
+        s.if_(idx < p.get_u32("n"), || {
+            out.set(idx, a[idx] + b[idx])
+        })
+    })
+
+    with dev = device().unwrap() {
+        let kernel = dev.compile(spec).unwrap()
+        let params = dev.uniform(VecParams { n: n as UInt32 }).unwrap()
+        let ba = dev.storage(ha).unwrap()
+        let bb = dev.storage(hb).unwrap()
+        let bout = dev.storage_empty<Float32>(n).unwrap()
+
+        let job = kernel.bind()
+            .add(0, params)
+            .add(1, ba)
+            .add(2, bb)
+            .add(3, bout)
+            .build()
+            .unwrap()
+
+        job.dispatch_for(n, 1, 1).unwrap()
+        let got = bout.to_array().unwrap()
+        var j = 0
+        while j < n {
+            let expect = ha[j] + hb[j]
+            let diff = got[j] - expect
+            let ad = if diff < (0.0 as Float32) { -diff } else { diff }
+            assert(ad < (1e-5 as Float32))
+            j += 1
+        }
+    }
+}
+
+test "gpu compute 64x64 f32 gemm matches cpu" {
+    let n = 64
+    let nn = n * n
+    let ha = Buffer<Float32>.alloc(nn)
+    let hb = Buffer<Float32>.alloc(nn)
+    var hc_gpu = Buffer<Float32>.alloc(nn)
+    var pa = ha.as_ptr()
+    var pb = hb.as_ptr()
+    var r = 0
+    while r < n {
+        var c = 0
+        while c < n {
+            pa[r * n + c] = (((r * 7 + c * 3) % 13) as Float32) * (0.1 as Float32)
+            pb[r * n + c] = (((r * 5 + c * 11) % 17) as Float32) * (0.1 as Float32)
+            c += 1
+        }
+        r += 1
+    }
+
+    let spec = compute(16, 16, 1, |var s| {
+        let p = s.uniform<GemmParams>(0, 0)
+        let a = s.storage_read<Float32>(0, 1)
+        let b = s.storage_read<Float32>(0, 2)
+        var c = s.storage_rw<Float32>(0, 3)
+
+        let gid = s.global_invocation_id()
+        let row = gid.y()
+        let col = gid.x()
+        let dim = p.get_u32("n")
+
+        s.if_((row < dim).and(col < dim), || {
+            var acc = s.var_f32(0.0 as Float32)
+            s.for_range(0 as UInt32, dim, |k| {
+                acc.add_assign(a[row * dim + k] * b[k * dim + col])
+            })
+            c.set(row * dim + col, acc.val() * p.get_f32("alpha"))
+        })
+    })
+
+    with dev = device().unwrap() {
+        let kernel = dev.compile(spec).unwrap()
+        let params = dev.uniform(GemmParams { m: n as UInt32, n: n as UInt32, k: n as UInt32, alpha: 1.0 as Float32 }).unwrap()
+        let ba = dev.storage_from_mem(ha).unwrap()
+        let bb = dev.storage_from_mem(hb).unwrap()
+        let bc = dev.storage_empty<Float32>(nn).unwrap()
+
+        let job = kernel.bind()
+            .add(0, params)
+            .add(1, ba)
+            .add(2, bb)
+            .add(3, bc)
+            .build()
+            .unwrap()
+
+        job.dispatch_for(n, n, 1).unwrap()
+        bc.download_buffer(hc_gpu).unwrap()
+    }
+
+    let pg = hc_gpu.as_ptr()
+    var max_err = 0.0 as Float32
+    r = 0
+    while r < n {
+        var c = 0
+        while c < n {
+            var acc = 0.0 as Float32
+            var k = 0
+            while k < n {
+                acc = acc + pa[r * n + k] * pb[k * n + c]
+                k += 1
+            }
+            let diff = pg[r * n + c] - acc
+            let ad = if diff < (0.0 as Float32) { -diff } else { diff }
+            if ad > max_err { max_err = ad }
+            c += 1
+        }
+        r += 1
+    }
+    let _ = ha.close()
+    let _ = hb.close()
+    let _ = hc_gpu.close()
+    assert(max_err < (1e-4 as Float32))
+}
+
+const RAW_AUTO_WGSL = "@group(0) @binding(0) var<storage, read> src: array<f32>;
+@group(0) @binding(1) var<storage, read_write> dst: array<f32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i < arrayLength(&dst)) {
+        dst[i] = src[i] * 2.0;
+    }
+}"
+
+test "compile_wgsl_auto derives bind group layout from raw WGSL" {
+    let input: [Float32] = [1.0, 2.5, 4.0, -3.0]
+    with dev = device().unwrap() {
+        let kernel = dev.compile_wgsl_auto(RAW_AUTO_WGSL, 64, 1, 1).unwrap()
+        let b_in = dev.storage(input).unwrap()
+        let b_out = dev.storage_empty<Float32>(4).unwrap()
+        let job = kernel.bind().add(0, b_in).add(1, b_out).build().unwrap()
+        job.dispatch_for(4, 1, 1).unwrap()
+        let got = b_out.to_array().unwrap()
+        assert(got[0] == (2.0 as Float32))
+        assert(got[1] == (5.0 as Float32))
+        assert(got[2] == (8.0 as Float32))
+        assert(got[3] == (-6.0 as Float32))
+    }
+}

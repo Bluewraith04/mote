@@ -1,0 +1,845 @@
+import std.error.ErrorKind
+import std.mem.Buffer
+import std.test.assert
+import {
+    BIND_RES_BUFFER,
+    BIND_RES_SAMPLER,
+    BIND_RES_TEXTURE,
+    BIND_STORAGE_RW,
+    BLEND_NONE,
+    BindEntryDesc,
+    COMPARE_LESS,
+    Color,
+    FORMAT_DEPTH32F,
+    FORMAT_R32UINT,
+    FORMAT_RGBA8,
+    PRESENT_FIFO,
+    PRESENT_IMMEDIATE,
+    PRESENT_MAILBOX,
+    PassDesc,
+    RenderPipelineDesc,
+    RenderSpec,
+    ResourceBinding,
+    TEX_BINDING,
+    TEX_COPY_DST,
+    TEX_COPY_SRC,
+    TEX_RENDER,
+    TEX_STORAGE,
+    USAGE_COPY_DST,
+    USAGE_INDEX,
+    USAGE_INDIRECT,
+    USAGE_STORAGE,
+    USAGE_VERTEX,
+    VERT_F32X2,
+    VERT_F32X3,
+    VERT_F32X4,
+    Vec2f,
+    Vec4f,
+    bind_layout,
+    device,
+} from prism
+
+struct Vertex {
+    x: Float32
+    y: Float32
+    r: Float32
+    g: Float32
+    b: Float32
+    a: Float32
+}
+
+const FULLSCREEN_VS = "@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    return vec4<f32>(p[vid], 0.0, 1.0);
+}"
+
+const SOLID_FS = "@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+}"
+
+const COLORED_SHADER = "struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4<f32>(pos, 0.0, 1.0);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}"
+
+fn pixel(px: [UInt8], width: Int, x: Int, y: Int) -> [Int] {
+    let i = (y * width + x) * 4
+    return [px[i] as Int, px[i + 1] as Int, px[i + 2] as Int, px[i + 3] as Int]
+}
+
+test "render pass clears a texture and reads it back" {
+    with dev = device().unwrap() {
+        let target = dev.render_target(4, 4).unwrap()
+        let enc = dev.encoder().unwrap()
+        enc.render_pass_clear(target, Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }, |var pass| {
+            return Ok(null)
+        }).unwrap()
+        let px = enc.submit_and_read_texture(target).unwrap()
+        assert(px.len() == 4 * 4 * 4)
+        assert(pixel(px, 4, 0, 0) == [0, 0, 255, 255])
+        assert(pixel(px, 4, 3, 3) == [0, 0, 255, 255])
+    }
+}
+
+test "render pipeline draws a fullscreen triangle without vertex buffers" {
+    with dev = device().unwrap() {
+        let vs = dev.shader_wgsl(FULLSCREEN_VS).unwrap()
+        let fs = dev.shader_wgsl(SOLID_FS).unwrap()
+        let pipe = dev.render_pipeline(RenderPipelineDesc.new(vs, fs)).unwrap()
+        let target = dev.render_target(8, 8).unwrap()
+        let enc = dev.encoder().unwrap()
+        enc.render_pass_clear(target, Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }, |var pass| {
+            pass.set_pipeline(pipe)?
+            pass.draw(3)?
+            return Ok(null)
+        }).unwrap()
+        let px = enc.submit_and_read_texture(target).unwrap()
+        assert(pixel(px, 8, 0, 0) == [255, 0, 0, 255])
+        assert(pixel(px, 8, 7, 7) == [255, 0, 0, 255])
+    }
+}
+
+test "render pipeline draws indexed vertex data" {
+    let verts: [Vertex] = [
+        Vertex { x: -1.0, y: -1.0, r: 0.0, g: 1.0, b: 0.0, a: 1.0 },
+        Vertex { x: 1.0, y: -1.0, r: 0.0, g: 1.0, b: 0.0, a: 1.0 },
+        Vertex { x: -1.0, y: 1.0, r: 0.0, g: 1.0, b: 0.0, a: 1.0 },
+    ]
+    let idx: [UInt32] = [0 as UInt32, 1 as UInt32, 2 as UInt32]
+    with dev = device().unwrap() {
+        let shader = dev.shader_wgsl(COLORED_SHADER).unwrap()
+        let desc = RenderPipelineDesc.new(shader, shader)
+            .vertex_buffer(24)
+            .attr(0, VERT_F32X2, 0)
+            .attr(1, VERT_F32X4, 8)
+            .blend_with(BLEND_NONE)
+        let pipe = dev.render_pipeline(desc).unwrap()
+        let vb = dev.vertex_buffer(verts).unwrap()
+        let ib = dev.index_buffer(idx).unwrap()
+        let target = dev.render_target(8, 8).unwrap()
+        let enc = dev.encoder().unwrap()
+        enc.render_pass_clear(target, Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, |var pass| {
+            pass.set_pipeline(pipe)?
+            pass.set_vertex_buffer(0, vb)?
+            pass.set_index_buffer(ib)?
+            pass.draw_indexed(3)?
+            return Ok(null)
+        }).unwrap()
+        let px = enc.submit_and_read_texture(target).unwrap()
+        // The triangle covers the lower-left half; image row 7 is the bottom.
+        assert(pixel(px, 8, 1, 6) == [0, 255, 0, 255])
+        assert(pixel(px, 8, 6, 1) == [0, 0, 0, 255])
+    }
+}
+
+test "render pipeline reports a missing entry point" {
+    with dev = device().unwrap() {
+        let vs = dev.shader_wgsl(FULLSCREEN_VS).unwrap()
+        let fs = dev.shader_wgsl(SOLID_FS).unwrap()
+        let desc = RenderPipelineDesc.new(vs, fs).entries("missing", "fs_main")
+        assert(dev.render_pipeline(desc).is_err())
+    }
+}
+
+const TEXTURED_SHADER = "@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var pos = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    var out: VsOut;
+    out.pos = vec4<f32>(pos[vid], 0.0, 1.0);
+    out.uv = vec2<f32>((pos[vid].x + 1.0) * 0.5, (1.0 - pos[vid].y) * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(tex, smp, in.uv);
+}"
+
+test "render pipeline samples an uploaded texture" {
+    // 2x2 RGBA checkerboard: red, green / blue, white.
+    let pixels: [UInt8] = [
+        255, 0, 0, 255,     0, 255, 0, 255,
+        0, 0, 255, 255,     255, 255, 255, 255,
+    ]
+    with dev = device().unwrap() {
+        let tex = dev.texture(2, 2, TEX_BINDING | TEX_COPY_DST).unwrap()
+        tex.upload_rgba(pixels).unwrap()
+        let smp = dev.sampler_nearest().unwrap()
+        let layout = dev.bind_group_layout(bind_layout().texture(0, "tex").sampler(1, "smp").entries()).unwrap()
+        let group = dev.bind_group_ex(layout, [
+            ResourceBinding { binding: 0, kind: BIND_RES_TEXTURE, handle: tex.raw(), offset: 0, size: 0 },
+            ResourceBinding { binding: 1, kind: BIND_RES_SAMPLER, handle: smp.raw(), offset: 0, size: 0 },
+        ]).unwrap()
+        let shader = dev.shader_wgsl(TEXTURED_SHADER).unwrap()
+        let pipe = dev.render_pipeline(RenderPipelineDesc.new(shader, shader).layout(layout)).unwrap()
+        let target = dev.render_target(4, 4).unwrap()
+        let enc = dev.encoder().unwrap()
+        enc.render_pass_clear(target, Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }, |var pass| {
+            pass.set_pipeline(pipe)?
+            pass.set_bind_group(0, group)?
+            pass.draw(3)?
+            return Ok(null)
+        }).unwrap()
+        enc.submit_and_wait().unwrap()
+        let px = target.read_rgba().unwrap()
+        assert(pixel(px, 4, 0, 0) == [255, 0, 0, 255])
+        assert(pixel(px, 4, 3, 0) == [0, 255, 0, 255])
+        assert(pixel(px, 4, 0, 3) == [0, 0, 255, 255])
+        assert(pixel(px, 4, 3, 3) == [255, 255, 255, 255])
+    }
+}
+
+const DEPTH_SHADER = "struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec3<f32>, @location(1) color: vec4<f32>) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4<f32>(pos, 1.0);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}"
+
+struct DepthVertex {
+    x: Float32
+    y: Float32
+    z: Float32
+    r: Float32
+    g: Float32
+    b: Float32
+    a: Float32
+}
+
+test "depth buffer occludes farther geometry regardless of draw order" {
+    // Near triangle (red, z=0.2) and far triangle (blue, z=0.8) both cover the whole target.
+    // Drawn near-first then far-second: without depth testing, blue would overwrite red.
+    let verts: [DepthVertex] = [
+        DepthVertex { x: -1.0, y: -1.0, z: 0.2, r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+        DepthVertex { x:  3.0, y: -1.0, z: 0.2, r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+        DepthVertex { x: -1.0, y:  3.0, z: 0.2, r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+        DepthVertex { x: -1.0, y: -1.0, z: 0.8, r: 0.0, g: 0.0, b: 1.0, a: 1.0 },
+        DepthVertex { x:  3.0, y: -1.0, z: 0.8, r: 0.0, g: 0.0, b: 1.0, a: 1.0 },
+        DepthVertex { x: -1.0, y:  3.0, z: 0.8, r: 0.0, g: 0.0, b: 1.0, a: 1.0 },
+    ]
+    with dev = device().unwrap() {
+        let shader = dev.shader_wgsl(DEPTH_SHADER).unwrap()
+        let desc = RenderPipelineDesc.new(shader, shader)
+            .vertex_buffer(28)
+            .attr(0, VERT_F32X3, 0)
+            .attr(1, VERT_F32X4, 12)
+            .depth(FORMAT_DEPTH32F, true, COMPARE_LESS)
+        let pipe = dev.render_pipeline(desc).unwrap()
+        let vb = dev.vertex_buffer(verts).unwrap()
+        let target = dev.render_target(4, 4).unwrap()
+        let depth = dev.depth_texture(4, 4).unwrap()
+        let enc = dev.encoder().unwrap()
+        enc.render_pass_with(PassDesc.to(target).clear(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).depth(depth, 1.0), |var pass| {
+            pass.set_pipeline(pipe)?
+            pass.set_vertex_buffer(0, vb)?
+            pass.draw(6)?
+            return Ok(null)
+        }).unwrap()
+        enc.submit_and_wait().unwrap()
+        let px = target.read_rgba().unwrap()
+        assert(pixel(px, 4, 2, 2) == [255, 0, 0, 255])
+    }
+}
+
+struct AutoVertex {
+    pos: Vec2f
+    uv: Vec2f
+}
+
+struct TintUniform {
+    tint: Vec4f
+}
+
+const AUTO_TEX_SHADER = "@group(0) @binding(0) var<uniform> u: vec4<f32>;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var smp: sampler;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4<f32>(pos, 0.0, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(tex, smp, in.uv) * u;
+}"
+
+test "RenderSpec auto-layout, vertex<V>(), bind(), and target.draw() ergonomics" {
+    let verts: [AutoVertex] = [
+        AutoVertex { pos: Vec2f.new(-1.0, -1.0), uv: Vec2f.new(0.0, 1.0) },
+        AutoVertex { pos: Vec2f.new( 3.0, -1.0), uv: Vec2f.new(2.0, 1.0) },
+        AutoVertex { pos: Vec2f.new(-1.0,  3.0), uv: Vec2f.new(0.0, -1.0) },
+    ]
+    let pixels: [UInt8] = [
+        255, 255, 255, 255,   255, 255, 255, 255,
+        255, 255, 255, 255,   255, 255, 255, 255,
+    ]
+    with dev = device().unwrap() {
+        let pipe = dev.render(RenderSpec.new(AUTO_TEX_SHADER).vertex<AutoVertex>().blend_alpha()).unwrap()
+        let u = dev.uniform(TintUniform { tint: Vec4f.new(0.0, 1.0, 0.0, 1.0) }).unwrap()
+        let tex = dev.texture(2, 2, TEX_BINDING | TEX_COPY_DST).unwrap()
+        tex.upload_rgba(pixels).unwrap()
+        let smp = dev.sampler_nearest().unwrap()
+        let job = pipe.bind().unwrap()
+            .add(0, u)
+            .texture(1, tex)
+            .sampler(2, smp)
+            .build().unwrap()
+        let vb = dev.vertex_buffer(verts).unwrap()
+        let target = dev.render_target(4, 4).unwrap()
+        target.draw(Color.black(), |var pass| {
+            pass.use_job(job)?
+            pass.vertices(vb)?
+            return pass.draw(3)
+        }).unwrap()
+        let px = target.read_rgba().unwrap()
+        assert(pixel(px, 4, 2, 2) == [0, 255, 0, 255])
+    }
+}
+
+struct InstPos {
+    pos: Vec2f
+}
+
+struct InstData {
+    offset: Vec2f
+    color: Vec4f
+}
+
+const INSTANCED_SHADER = "struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@location(0) pos: vec2<f32>, @location(1) off: vec2<f32>, @location(2) color: vec4<f32>) -> VsOut {
+    var out: VsOut;
+    out.pos = vec4<f32>(pos + off, 0.0, 1.0);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}"
+
+test "instanced draw with two vertex buffer slots" {
+    let quad: [InstPos] = [
+        InstPos { pos: Vec2f.new(-0.4, -0.4) },
+        InstPos { pos: Vec2f.new( 0.4, -0.4) },
+        InstPos { pos: Vec2f.new(-0.4,  0.4) },
+        InstPos { pos: Vec2f.new( 0.4,  0.4) },
+    ]
+    let idx: [UInt16] = [0 as UInt16, 1 as UInt16, 2 as UInt16, 2 as UInt16, 1 as UInt16, 3 as UInt16]
+    let insts: [InstData] = [
+        InstData { offset: Vec2f.new(-0.5, 0.0), color: Vec4f.new(1.0, 0.0, 0.0, 1.0) },
+        InstData { offset: Vec2f.new( 0.5, 0.0), color: Vec4f.new(0.0, 0.0, 1.0, 1.0) },
+    ]
+    with dev = device().unwrap() {
+        let pipe = dev.render(
+            RenderSpec.new(INSTANCED_SHADER)
+                .vertex<InstPos>(0)
+                .instance<InstData>(1)
+        ).unwrap()
+        let vb = dev.vertex_buffer(quad).unwrap()
+        let ib = dev.index_buffer_u16(idx).unwrap()
+        let inst_buf = dev.vertex_buffer(insts).unwrap()
+        let target = dev.render_target(8, 8).unwrap()
+        target.draw(Color.black(), |var pass| {
+            pass.use_kernel(pipe)?
+            pass.vertices(vb, 0)?
+            pass.vertices(inst_buf, 1)?
+            pass.indices_u16(ib)?
+            return pass.draw_indexed(6, 2)
+        }).unwrap()
+        let px = target.read_rgba().unwrap()
+        assert(pixel(px, 8, 2, 4) == [255, 0, 0, 255])
+        assert(pixel(px, 8, 6, 4) == [0, 0, 255, 255])
+    }
+}
+
+test "viewport and scissor restrict rendered region" {
+    with dev = device().unwrap() {
+        let vs = dev.shader_wgsl(FULLSCREEN_VS).unwrap()
+        let fs = dev.shader_wgsl(SOLID_FS).unwrap()
+        let pipe = dev.render_pipeline(RenderPipelineDesc.new(vs, fs)).unwrap()
+        let target = dev.render_target(8, 8).unwrap()
+        let enc = dev.encoder().unwrap()
+        enc.render_pass_clear(target, Color.black(), |var pass| {
+            pass.set_pipeline(pipe)?
+            pass.set_viewport(0.0, 0.0, 8.0, 8.0)?
+            pass.set_scissor(4, 4, 4, 4)?
+            return pass.draw(3)
+        }).unwrap()
+        enc.submit_and_wait().unwrap()
+        let px = target.read_rgba().unwrap()
+        assert(pixel(px, 8, 1, 1) == [0, 0, 0, 255])
+        assert(pixel(px, 8, 6, 6) == [255, 0, 0, 255])
+    }
+}
+
+const MRT_SHADER = "struct MrtOut {
+    @location(0) c0: vec4<f32>,
+    @location(1) c1: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    return vec4<f32>(p[vid], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main() -> MrtOut {
+    var out: MrtOut;
+    out.c0 = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    out.c1 = vec4<f32>(0.0, 1.0, 0.0, 1.0);
+    return out;
+}"
+
+test "multiple render targets write two textures in one pass" {
+    with dev = device().unwrap() {
+        let pipe = dev.render(RenderSpec.new(MRT_SHADER).targets([FORMAT_RGBA8, FORMAT_RGBA8])).unwrap()
+        let t0 = dev.render_target(4, 4).unwrap()
+        let t1 = dev.render_target(4, 4).unwrap()
+        let enc = dev.encoder().unwrap()
+        enc.render_pass_with(PassDesc.to(t0).clear(Color.black()).also(t1, Color.black()), |var pass| {
+            pass.use_kernel(pipe)?
+            return pass.draw(3)
+        }).unwrap()
+        enc.submit_and_wait().unwrap()
+        let px0 = t0.read_rgba().unwrap()
+        let px1 = t1.read_rgba().unwrap()
+        assert(pixel(px0, 4, 1, 1) == [255, 0, 0, 255])
+        assert(pixel(px1, 4, 1, 1) == [0, 255, 0, 255])
+    }
+}
+
+test "msaa 4x renders and resolves into a target texture" {
+    with dev = device().unwrap() {
+        let pipe = dev.render(RenderSpec.new(FULLSCREEN_VS).fragment(SOLID_FS).msaa(4)).unwrap()
+        let msaa = dev.msaa_target(4, 4, 4, FORMAT_RGBA8).unwrap()
+        let resolved = dev.render_target(4, 4).unwrap()
+        let enc = dev.encoder().unwrap()
+        enc.render_pass_with(PassDesc.to(msaa).clear(Color.black()).resolve(resolved), |var pass| {
+            pass.use_kernel(pipe)?
+            return pass.draw(3)
+        }).unwrap()
+        enc.submit_and_wait().unwrap()
+        let px = resolved.read_rgba().unwrap()
+        assert(pixel(px, 4, 2, 2) == [255, 0, 0, 255])
+    }
+}
+
+const STORAGE_TEX_COMPUTE = "@group(0) @binding(0) var out_tex: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(4, 4, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    textureStore(out_tex, vec2<i32>(gid.xy), vec4<f32>(0.0, 1.0, 1.0, 1.0));
+}"
+
+test "render-to-texture sampling, storage texture compute-to-render, and copy_texture" {
+    with dev = device().unwrap() {
+        // Compute writes a TEX_STORAGE texture.
+        let ctex = dev.texture(4, 4, TEX_STORAGE | TEX_BINDING | TEX_COPY_SRC).unwrap()
+        let ckernel = dev.compile_wgsl_auto(STORAGE_TEX_COMPUTE, 4, 4, 1).unwrap()
+        let cjob = ckernel.bind().texture(0, ctex).build().unwrap()
+        cjob.dispatch(1, 1, 1).unwrap()
+
+        // Copy ctex -> copied, then sample copied in a render pass into final_tex.
+        let copied = dev.texture(4, 4, TEX_BINDING | TEX_COPY_DST).unwrap()
+        let enc = dev.encoder().unwrap()
+        enc.copy_texture(ctex, copied, 4, 4).unwrap()
+        enc.submit_and_wait().unwrap()
+
+        let rpipe = dev.render(RenderSpec.new(AUTO_TEX_SHADER).vertex<AutoVertex>()).unwrap()
+        let u = dev.uniform(TintUniform { tint: Vec4f.new(1.0, 1.0, 1.0, 1.0) }).unwrap()
+        let smp = dev.sampler_nearest().unwrap()
+        let rjob = rpipe.bind().unwrap().add(0, u).texture(1, copied).sampler(2, smp).build().unwrap()
+        let vb = dev.vertex_buffer<AutoVertex>([
+            AutoVertex { pos: Vec2f.new(-1.0, -1.0), uv: Vec2f.new(0.0, 1.0) },
+            AutoVertex { pos: Vec2f.new( 3.0, -1.0), uv: Vec2f.new(2.0, 1.0) },
+            AutoVertex { pos: Vec2f.new(-1.0,  3.0), uv: Vec2f.new(0.0, -1.0) },
+        ]).unwrap()
+        let final_tex = dev.render_target(4, 4).unwrap()
+        final_tex.draw(Color.black(), |var pass| {
+            pass.use_job(rjob)?
+            pass.vertices(vb)?
+            return pass.draw(3)
+        }).unwrap()
+        let px = final_tex.read_rgba().unwrap()
+        assert(pixel(px, 4, 1, 1) == [0, 255, 255, 255])
+    }
+}
+
+test "surface creation rejects invalid native window handles" {
+    with dev = device().unwrap() {
+        assert(dev.surface(0, 0, 0, 640, 480).is_err())
+    }
+}
+
+const UINT_WRITE_SHADER = "@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    return vec4<f32>(p[vid], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main() -> @location(0) u32 {
+    return 42u;
+}"
+
+const UINT_LOAD_SHADER = "@group(0) @binding(0) var id_tex: texture_2d<u32>;
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    return vec4<f32>(p[vid], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let id = textureLoad(id_tex, vec2<i32>(pos.xy), 0).x;
+    if (id == 42u) {
+        return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+    }
+    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+}"
+
+test "integer R32Uint render target writes exact IDs and textureLoad reads them" {
+    with dev = device().unwrap() {
+        let id_tex = dev.texture_ex(4, 4, 1, 1, 1, 0, FORMAT_R32UINT, TEX_RENDER | TEX_BINDING | TEX_COPY_SRC).unwrap()
+        let write_pipe = dev.render(RenderSpec.new(UINT_WRITE_SHADER).target(FORMAT_R32UINT)).unwrap()
+        id_tex.draw(Color.black(), |var pass| {
+            pass.use_kernel(write_pipe)?
+            return pass.draw(3)
+        }).unwrap()
+
+        let read_pipe = dev.render(RenderSpec.new(UINT_LOAD_SHADER)).unwrap()
+        let b = read_pipe.bind().unwrap()
+        let job = b.texture(0, id_tex).build().unwrap()
+        let out_tex = dev.render_target(4, 4).unwrap()
+        out_tex.draw(Color.black(), |var pass| {
+            pass.use_job(job)?
+            return pass.draw(3)
+        }).unwrap()
+        let px = out_tex.read_rgba().unwrap()
+        assert(pixel(px, 4, 1, 1) == [0, 255, 0, 255])
+    }
+}
+
+const SAMPLE_TEX_SHADER = "@group(0) @binding(0) var src_tex: texture_2d<f32>;
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    return vec4<f32>(p[vid], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(src_tex, vec2<i32>(pos.xy), 0);
+}"
+
+test "P1: multiple render passes in a single encoder submit" {
+    with dev = device().unwrap() {
+        let offscreen = dev.render_target(4, 4).unwrap()
+        let final_tex = dev.render_target(4, 4).unwrap()
+        let solid_vs = dev.shader_wgsl(FULLSCREEN_VS).unwrap()
+        let solid_fs = dev.shader_wgsl(SOLID_FS).unwrap()
+        let solid_pipe = dev.render_pipeline(RenderPipelineDesc.new(solid_vs, solid_fs)).unwrap()
+
+        let blit_kernel = dev.render(RenderSpec.new(SAMPLE_TEX_SHADER)).unwrap()
+        let job = blit_kernel.bind().unwrap().texture(0, offscreen).build().unwrap()
+
+        let enc = dev.encoder().unwrap()
+        enc.render_pass_with(PassDesc.to(offscreen).clear(Color.black()), |var pass| {
+            pass.set_pipeline(solid_pipe)?
+            return pass.draw(3)
+        }).unwrap()
+        enc.render_pass_with(PassDesc.to(final_tex).clear(Color.black()), |var pass| {
+            pass.use_job(job)?
+            return pass.draw(3)
+        }).unwrap()
+        let px = enc.submit_and_read_texture(final_tex).unwrap()
+        assert(pixel(px, 4, 1, 1) == [255, 0, 0, 255])
+    }
+}
+
+const DEPTH_ONLY_VS = "@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    return vec4<f32>(p[vid], 0.25, 1.0);
+}"
+
+const DEPTH_SAMPLE_SHADER = "@group(0) @binding(0) var depth_tex: texture_depth_2d;
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    return vec4<f32>(p[vid], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let d = textureLoad(depth_tex, vec2<i32>(pos.xy), 0);
+    if (abs(d - 0.25) < 0.01) {
+        return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+    }
+    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+}"
+
+test "P2: depth-only render pass and pipeline without color attachments" {
+    with dev = device().unwrap() {
+        let depth_tex = dev.depth_texture(4, 4).unwrap()
+        let depth_kernel = dev.render(RenderSpec.new(DEPTH_ONLY_VS).no_color().depth()).unwrap()
+
+        let read_kernel = dev.render(RenderSpec.new(DEPTH_SAMPLE_SHADER)).unwrap()
+        let job = read_kernel.bind().unwrap().texture(0, depth_tex).build().unwrap()
+        let out_tex = dev.render_target(4, 4).unwrap()
+
+        let enc = dev.encoder().unwrap()
+        enc.render_pass_with(PassDesc.depth_only(depth_tex, 1.0), |var pass| {
+            pass.use_kernel(depth_kernel)?
+            return pass.draw(3)
+        }).unwrap()
+        enc.render_pass_with(PassDesc.to(out_tex).clear(Color.black()), |var pass| {
+            pass.use_job(job)?
+            return pass.draw(3)
+        }).unwrap()
+        let px = enc.submit_and_read_texture(out_tex).unwrap()
+        assert(pixel(px, 4, 1, 1) == [0, 255, 0, 255])
+    }
+}
+
+test "P3: present mode constants match expected codes" {
+    assert(PRESENT_FIFO == 0)
+    assert(PRESENT_MAILBOX == 1)
+    assert(PRESENT_IMMEDIATE == 2)
+}
+
+struct PackedVert {
+    pos: [UInt16; 4]
+    extra: [UInt8; 4]
+}
+
+const PACKED_VERT_SHADER = "struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) extra: vec4<u32>,
+};
+
+@vertex
+fn vs_main(@location(0) p: vec4<u32>, @location(1) extra: vec4<u32>) -> VsOut {
+    var out: VsOut;
+    let x = f32(p.x) / 100.0 - 1.0;
+    let y = f32(p.y) / 100.0 - 1.0;
+    out.pos = vec4<f32>(x, y, 0.0, 1.0);
+    out.extra = extra;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if (in.extra.x == 11u && in.extra.y == 22u && in.extra.z == 33u && in.extra.w == 44u) {
+        return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+    }
+    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+}"
+
+test "P4: 8-bit and 16-bit packed vertex attributes derive offsets and render" {
+    assert(@size_of(PackedVert) == 12)
+    let spec = RenderSpec.new(PACKED_VERT_SHADER).vertex<PackedVert>()
+    assert(spec.slot_strides[0] == 12)
+    assert(spec.offsets[0] == 0)
+    assert(spec.offsets[1] == 8)
+
+    with dev = device().unwrap() {
+        let kernel = dev.render(spec).unwrap()
+        let verts: [PackedVert] = [
+            PackedVert { pos: [0 as UInt16, 0 as UInt16, 0 as UInt16, 1 as UInt16], extra: [11 as UInt8, 22 as UInt8, 33 as UInt8, 44 as UInt8] },
+            PackedVert { pos: [400 as UInt16, 0 as UInt16, 0 as UInt16, 1 as UInt16], extra: [11 as UInt8, 22 as UInt8, 33 as UInt8, 44 as UInt8] },
+            PackedVert { pos: [0 as UInt16, 400 as UInt16, 0 as UInt16, 1 as UInt16], extra: [11 as UInt8, 22 as UInt8, 33 as UInt8, 44 as UInt8] },
+        ]
+        let vbuf = dev.buffer_from_array<PackedVert>(verts, USAGE_VERTEX | USAGE_COPY_DST).unwrap()
+        let out_tex = dev.render_target(4, 4).unwrap()
+        out_tex.draw(Color.black(), |var pass| {
+            pass.use_kernel(kernel)?
+            pass.vertices(vbuf)?
+            return pass.draw(3)
+        }).unwrap()
+        let px = out_tex.read_rgba().unwrap()
+        assert(pixel(px, 4, 1, 1) == [0, 255, 0, 255])
+    }
+}
+
+struct RangedVert {
+    pos: Vec2f
+    color: Vec4f
+}
+
+test "P5: ranged buffer upload and ranged vertex/index buffer binding" {
+    with dev = device().unwrap() {
+        let kernel = dev.render(RenderSpec.new(COLORED_SHADER).vertex<RangedVert>()).unwrap()
+        let vbuf = dev.buffer<RangedVert>(6, USAGE_VERTEX | USAGE_COPY_DST).unwrap()
+        let ibuf = dev.buffer<UInt16>(6, USAGE_INDEX | USAGE_COPY_DST).unwrap()
+
+        let red = Vec4f.new(1.0 as Float32, 0.0 as Float32, 0.0 as Float32, 1.0 as Float32)
+        let green = Vec4f.new(0.0 as Float32, 1.0 as Float32, 0.0 as Float32, 1.0 as Float32)
+        let blue = Vec4f.new(0.0 as Float32, 0.0 as Float32, 1.0 as Float32, 1.0 as Float32)
+
+        // Slice 0 (left half): x in [-1, 0], Slice 1 (right half): x in [0, 1]
+        vbuf.upload_array_range(0, [
+            RangedVert { pos: Vec2f.new(-1.0 as Float32, -1.0 as Float32), color: red },
+            RangedVert { pos: Vec2f.new(0.0 as Float32, -1.0 as Float32), color: red },
+            RangedVert { pos: Vec2f.new(-0.5 as Float32, 2.0 as Float32), color: red },
+        ]).unwrap()
+        vbuf.upload_array_range(3, [
+            RangedVert { pos: Vec2f.new(0.0 as Float32, -1.0 as Float32), color: green },
+            RangedVert { pos: Vec2f.new(1.0 as Float32, -1.0 as Float32), color: green },
+            RangedVert { pos: Vec2f.new(0.5 as Float32, 2.0 as Float32), color: green },
+        ]).unwrap()
+
+        ibuf.upload_array_range(0, [0 as UInt16, 1 as UInt16, 2 as UInt16, 0 as UInt16]).unwrap()
+        ibuf.upload_array_range(4, [0 as UInt16, 1 as UInt16]).unwrap()
+
+        // Unaligned byte offset (1 * 2 = 2 bytes) must fail with InvalidData.
+        let bad = ibuf.upload_array_range(1, [0 as UInt16, 1 as UInt16])
+        match bad {
+            Err(e) => assert(e.kind == ErrorKind.InvalidData)
+            Ok(_) => assert(false)
+        }
+
+        let ibuf2 = dev.buffer<UInt16>(8, USAGE_INDEX | USAGE_COPY_DST).unwrap()
+        ibuf2.upload_array_range(0, [0 as UInt16, 1 as UInt16, 2 as UInt16, 0 as UInt16]).unwrap()
+        ibuf2.upload_array_range(4, [0 as UInt16, 1 as UInt16, 2 as UInt16, 0 as UInt16]).unwrap()
+
+        let out_tex = dev.render_target(4, 4).unwrap()
+        out_tex.draw(Color.black(), |var pass| {
+            pass.use_kernel(kernel)?
+            pass.set_vertex_buffer_range(0, vbuf, 0, 3)?
+            pass.set_index_buffer_u16_range(ibuf2, 0, 4)?
+            pass.draw_indexed(3)?
+            pass.set_vertex_buffer_range(0, vbuf, 3, 3)?
+            pass.set_index_buffer_u16_range(ibuf2, 4, 4)?
+            return pass.draw_indexed(3)
+        }).unwrap()
+        let px1 = out_tex.read_rgba().unwrap()
+        assert(pixel(px1, 4, 1, 2) == [255, 0, 0, 255])
+        assert(pixel(px1, 4, 3, 2) == [0, 255, 0, 255])
+
+        // Rewrite only slice 0 to blue and verify slice 1 stays green.
+        vbuf.upload_array_range(0, [
+            RangedVert { pos: Vec2f.new(-1.0 as Float32, -1.0 as Float32), color: blue },
+            RangedVert { pos: Vec2f.new(0.0 as Float32, -1.0 as Float32), color: blue },
+            RangedVert { pos: Vec2f.new(-0.5 as Float32, 2.0 as Float32), color: blue },
+        ]).unwrap()
+        out_tex.draw(Color.black(), |var pass| {
+            pass.use_kernel(kernel)?
+            pass.set_vertex_buffer_range(0, vbuf, 0, 3)?
+            pass.set_index_buffer_u16_range(ibuf2, 0, 4)?
+            pass.draw_indexed(3)?
+            pass.set_vertex_buffer_range(0, vbuf, 3, 3)?
+            pass.set_index_buffer_u16_range(ibuf2, 4, 4)?
+            return pass.draw_indexed(3)
+        }).unwrap()
+        let px2 = out_tex.read_rgba().unwrap()
+        assert(pixel(px2, 4, 1, 2) == [0, 0, 255, 255])
+        assert(pixel(px2, 4, 3, 2) == [0, 255, 0, 255])
+    }
+}
+
+const INDIRECT_WRITE_CS = "@group(0) @binding(0) var<storage, read_write> args: array<u32>;
+
+@compute @workgroup_size(1)
+fn main() {
+    args[0] = 3u;
+    args[1] = 1u;
+    args[2] = 0u;
+    args[3] = 0u;
+    args[4] = 0u;
+}"
+
+test "P6: compute writes indirect draw args and render pass draws_indexed_indirect + dispatch_indirect" {
+    with dev = device().unwrap() {
+        let args_buf = dev.buffer<UInt32>(5, USAGE_STORAGE | USAGE_INDIRECT | USAGE_COPY_DST).unwrap()
+        let cs_mod = dev.shader_wgsl(INDIRECT_WRITE_CS).unwrap()
+        let cs_layout = dev.bind_group_layout(bind_layout(0).storage_rw<UInt32>(0, "args").entries()).unwrap()
+        let cs_pipe = dev.compute_pipeline(cs_layout, cs_mod, "main").unwrap()
+        let cs_group = dev.bind_group_ex(cs_layout, [
+            ResourceBinding { binding: 0, kind: BIND_RES_BUFFER, handle: args_buf.raw(), offset: 0, size: args_buf.size_bytes() },
+        ]).unwrap()
+
+        let dispatch_buf = dev.buffer_from_array<UInt32>([1 as UInt32, 1 as UInt32, 1 as UInt32], USAGE_INDIRECT | USAGE_COPY_DST).unwrap()
+        let ibuf = dev.buffer_from_array<UInt16>([0 as UInt16, 1 as UInt16, 2 as UInt16, 0 as UInt16], USAGE_INDEX | USAGE_COPY_DST).unwrap()
+        let vs = dev.shader_wgsl(FULLSCREEN_VS).unwrap()
+        let fs = dev.shader_wgsl(SOLID_FS).unwrap()
+        let rpipe = dev.render_pipeline(RenderPipelineDesc.new(vs, fs)).unwrap()
+        let out_tex = dev.render_target(4, 4).unwrap()
+
+        let enc = dev.encoder().unwrap()
+        enc.compute_pass(|var cp| {
+            cp.set_pipeline(cs_pipe)
+            cp.set_bind_group(cs_group)
+            return cp.dispatch_indirect(dispatch_buf)
+        }).unwrap()
+        enc.render_pass_with(PassDesc.to(out_tex).clear(Color.black()), |var pass| {
+            pass.set_pipeline(rpipe)?
+            pass.set_index_buffer_u16(ibuf)?
+            return pass.draw_indexed_indirect(args_buf)
+        }).unwrap()
+        let px = enc.submit_and_read_texture(out_tex).unwrap()
+        assert(pixel(px, 4, 1, 1) == [255, 0, 0, 255])
+
+        let out_tex2 = dev.render_target(4, 4).unwrap()
+        out_tex2.draw(Color.black(), |var pass| {
+            pass.set_pipeline(rpipe)?
+            pass.set_index_buffer_u16(ibuf)?
+            return pass.multi_draw_indexed_indirect(args_buf, 0, 1)
+        }).unwrap()
+        let px2 = out_tex2.read_rgba().unwrap()
+        assert(pixel(px2, 4, 1, 1) == [255, 0, 0, 255])
+    }
+}

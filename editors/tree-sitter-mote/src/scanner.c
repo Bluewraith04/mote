@@ -111,7 +111,12 @@ bool tree_sitter_mote_external_scanner_scan(void *payload, TSLexer *lexer, const
         if (!read_word(lexer, "Send")) return false;
         lexer->mark_end(lexer);
         while (lexer->lookahead == ' ' || lexer->lookahead == '\t') advance(lexer);
-        if (lexer->lookahead != '(') return false;
+        // `Send` is the keyword only before the `fn` of a function type.
+        if (lexer->lookahead != 'f') return false;
+        advance(lexer);
+        if (lexer->lookahead != 'n') return false;
+        advance(lexer);
+        if (is_word(lexer->lookahead)) return false;
         lexer->result_symbol = SEND_WORD;
         return true;
     }

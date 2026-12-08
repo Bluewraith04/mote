@@ -24,7 +24,7 @@ pub class Element {
     pub var spacing: Int
     pub var framed: Bool
     pub var title: String
-    pub var click: ((Any) -> Any)?
+    pub var click: (fn(Any) -> Any)?
 
     // Another element of the same parts, which a modifier then changes.
     fn copy(self) -> Element {
@@ -127,7 +127,7 @@ pub class Element {
     }
 
     /// Runs when the mouse is pressed on the element, or on something in it that handles no click. The handler is a function over `var` state, or a lambda whose parameter says the type: `|var s: Counter| { s.count += 1 }`.
-    pub fn on_click<S>(self, run: (var S) -> Null) -> Element {
+    pub fn on_click<S>(self, run: fn(var S) -> Null) -> Element {
         var made = self.copy()
         made.click = |boxed: Any| -> Any {
             var state = boxed.to<S>()!

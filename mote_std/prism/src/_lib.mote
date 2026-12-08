@@ -1,0 +1,87 @@
+// Private C-ABI bindings to the native `prism` wgpu runtime.
+
+import { RenderPassDescC, RenderPipelineConfigC } from ._wire
+
+extern "prism" {
+    pub fn prism_last_error(out: Pointer<UInt8>, cap: Int) -> Int
+
+    @blocking pub fn prism_device_create() -> Int
+    pub fn prism_device_free(dev: Int) -> Int
+    pub fn prism_device_adapter_name(dev: Int, out: Pointer<UInt8>, cap: Int) -> Int
+    @blocking pub fn prism_device_poll(dev: Int) -> Int
+
+    pub fn prism_buffer_create(dev: Int, size_bytes: Int, usage: Int) -> Int
+    pub fn prism_buffer_write(dev: Int, buf: Int, offset_bytes: Int, data: Pointer<UInt8>, byte_len: Int) -> Int
+    @blocking pub fn prism_buffer_read(dev: Int, buf: Int, offset_bytes: Int, out: Pointer<UInt8>, byte_len: Int) -> Int
+    pub fn prism_buffer_free(buf: Int) -> Int
+
+    pub fn prism_shader_create(dev: Int, wgsl: [UInt8]) -> Int
+    pub fn prism_shader_free(shader: Int) -> Int
+
+    pub fn prism_bind_group_layout_create(dev: Int, bindings: [Int], kinds: [Int]) -> Int
+    pub fn prism_bind_group_layout_free(layout: Int) -> Int
+
+    pub fn prism_bind_group_create(dev: Int, layout: Int, bindings: [Int], buffers: [Int], offsets: [Int], sizes: [Int]) -> Int
+    pub fn prism_bind_group_create_ex(dev: Int, layout: Int, bindings: [Int], kinds: [Int], handles: [Int], offsets: [Int], sizes: [Int]) -> Int
+    pub fn prism_bind_group_free(group: Int) -> Int
+
+    pub fn prism_sampler_create(dev: Int, filter_min: Int, filter_mag: Int, filter_mip: Int, address_u: Int, address_v: Int, address_w: Int, compare: Int) -> Int
+    pub fn prism_sampler_free(sampler: Int) -> Int
+
+    pub fn prism_compute_pipeline_create(dev: Int, layout: Int, shader: Int, entry: [UInt8]) -> Int
+    pub fn prism_compute_pipeline_bind_layout(pipeline: Int, group: Int) -> Int
+    pub fn prism_compute_pipeline_free(pipeline: Int) -> Int
+
+    pub fn prism_encoder_create(dev: Int) -> Int
+    pub fn prism_encoder_dispatch(encoder: Int, pipeline: Int, group: Int, gx: Int, gy: Int, gz: Int) -> Int
+    pub fn prism_encoder_dispatch_indirect(encoder: Int, pipeline: Int, group: Int, buf: Int, offset_bytes: Int) -> Int
+    pub fn prism_encoder_copy_buffer(encoder: Int, src: Int, src_off: Int, dst: Int, dst_off: Int, size_bytes: Int) -> Int
+    pub fn prism_encoder_copy_texture(encoder: Int, src: Int, src_mip: Int, src_layer: Int, dst: Int, dst_mip: Int, dst_layer: Int, w: Int, h: Int, layers: Int) -> Int
+    pub fn prism_encoder_submit(dev: Int, encoder: Int) -> Int
+    @blocking pub fn prism_encoder_submit_and_wait(dev: Int, encoder: Int) -> Int
+    @blocking pub fn prism_encoder_submit_and_read(dev: Int, encoder: Int, src_buf: Int, offset_bytes: Int, out: Pointer<UInt8>, byte_len: Int) -> Int
+    @blocking pub fn prism_encoder_submit_and_wait_timed(dev: Int, encoder: Int) -> Int
+    pub fn prism_encoder_free(encoder: Int) -> Int
+
+    pub fn prism_texture_create(dev: Int, width: Int, height: Int, format: Int, usage: Int) -> Int
+    pub fn prism_texture_create_ex(dev: Int, width: Int, height: Int, depth_or_layers: Int, mip_levels: Int, sample_count: Int, dim: Int, format: Int, usage: Int) -> Int
+    pub fn prism_texture_view_create(tex: Int, base_mip: Int, mip_count: Int, base_layer: Int, layer_count: Int, dim: Int) -> Int
+    pub fn prism_texture_write(dev: Int, tex: Int, data: [UInt8]) -> Int
+    pub fn prism_texture_write_region(dev: Int, tex: Int, mip: Int, layer: Int, data: [UInt8]) -> Int
+    pub fn prism_texture_free(tex: Int) -> Int
+
+    pub fn prism_render_pipeline_create(dev: Int, layout: Int, vs: Int, vs_entry: [UInt8], fs: Int, fs_entry: [UInt8], format: Int, stride: Int, locations: [Int], formats: [Int], offsets: [Int], topology: Int, blend: Int, cull: Int) -> Int
+    pub fn prism_render_pipeline_create_ex(dev: Int, var cfg: RenderPipelineConfigC, vs_entry: [UInt8], fs_entry: [UInt8], locations: [Int], formats: [Int], offsets: [Int]) -> Int
+    pub fn prism_render_pipeline_create_v2(dev: Int, var cfg: RenderPipelineConfigC, sample_count: Int, vs_entry: [UInt8], fs_entry: [UInt8], target_formats: [Int], slot_strides: [Int], slot_steps: [Int], slot_attr_counts: [Int], locations: [Int], formats: [Int], offsets: [Int]) -> Int
+    pub fn prism_render_pipeline_bind_layout(pipeline: Int, group: Int) -> Int
+    pub fn prism_render_pipeline_free(pipeline: Int) -> Int
+
+    pub fn prism_render_begin(encoder: Int, tex: Int, has_clear: Int, r: Float, g: Float, b: Float, a: Float) -> Int
+    pub fn prism_render_begin_ex(encoder: Int, var desc: RenderPassDescC) -> Int
+    pub fn prism_render_begin_mrt(encoder: Int, texs: [Int], resolves: [Int], has_clears: [Int], rgba: [Float], depth_tex: Int, depth_has_clear: Int, depth_clear: Float) -> Int
+    pub fn prism_render_set_pipeline(encoder: Int, pipeline: Int) -> Int
+    pub fn prism_render_set_bind_group(encoder: Int, index: Int, group: Int) -> Int
+    pub fn prism_render_set_vertex_buffer(encoder: Int, slot: Int, buf: Int) -> Int
+    pub fn prism_render_set_vertex_buffer_range(encoder: Int, slot: Int, buf: Int, offset_bytes: Int, size_bytes: Int) -> Int
+    pub fn prism_render_set_index_buffer(encoder: Int, buf: Int) -> Int
+    pub fn prism_render_set_index_buffer_ex(encoder: Int, buf: Int, index_format: Int) -> Int
+    pub fn prism_render_set_index_buffer_range(encoder: Int, buf: Int, index_format: Int, offset_bytes: Int, size_bytes: Int) -> Int
+    pub fn prism_render_set_viewport(encoder: Int, x: Float, y: Float, w: Float, h: Float, min_depth: Float, max_depth: Float) -> Int
+    pub fn prism_render_set_scissor(encoder: Int, x: Int, y: Int, w: Int, h: Int) -> Int
+    pub fn prism_render_draw(encoder: Int, vertices: Int, instances: Int) -> Int
+    pub fn prism_render_draw_indexed(encoder: Int, indices: Int, instances: Int) -> Int
+    pub fn prism_render_draw_indexed_ex(encoder: Int, indices: Int, instances: Int, first_index: Int, base_vertex: Int, first_instance: Int) -> Int
+    pub fn prism_render_draw_indirect(encoder: Int, buf: Int, offset_bytes: Int) -> Int
+    pub fn prism_render_draw_indexed_indirect(encoder: Int, buf: Int, offset_bytes: Int) -> Int
+    pub fn prism_render_multi_draw_indexed_indirect(encoder: Int, buf: Int, offset_bytes: Int, count: Int) -> Int
+    pub fn prism_render_end(encoder: Int) -> Int
+    @blocking pub fn prism_encoder_submit_and_read_texture(dev: Int, encoder: Int, tex: Int, out: Pointer<UInt8>, byte_len: Int) -> Int
+
+    pub fn prism_surface_create(dev: Int, kind: Int, display: Int, window: Int, width: Int, height: Int) -> Int
+    pub fn prism_surface_format(surface: Int) -> Int
+    pub fn prism_surface_resize(dev: Int, surface: Int, width: Int, height: Int) -> Int
+    pub fn prism_surface_acquire(dev: Int, surface: Int) -> Int
+    pub fn prism_surface_present(surface: Int, frame_tex: Int) -> Int
+    pub fn prism_surface_set_present_mode(dev: Int, surface: Int, mode: Int) -> Int
+    pub fn prism_surface_free(surface: Int) -> Int
+}

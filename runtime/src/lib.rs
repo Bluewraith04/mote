@@ -3,7 +3,6 @@
 // The `extern "C"` helpers take pointers that only compiled code gives them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-pub mod args;
 mod capi;
 mod channels;
 mod collect;
@@ -20,6 +19,8 @@ pub mod show;
 mod state;
 mod sys;
 mod tasks;
+mod threads;
+mod waiter;
 mod walk;
 
 pub use capi::{mote_runtime_attach, mote_runtime_free, mote_runtime_new, mote_runtime_on_fault, MoteFaultHandler, MoteFaultReport};

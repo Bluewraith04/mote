@@ -163,3 +163,22 @@ test "a closed file cannot be used" {
     assert(file.close().is_err(), "twice")
     assert(file.read(1).is_err(), "read")
 }
+
+test "read_exact reads requested bytes or errors on EOF" {
+    let dir = scratch("exact")
+    write_string(dir + "/e", "abcdef")!
+    with file = File.open(dir + "/e")! {
+        assert_eq(String.from_bytes(file.read_exact(4)!)!, "abcd")
+        assert(file.read_exact(4).is_err(), "short eof must fail")
+    }
+}
+
+test "stdio handles wrap standard streams without closing OS fds on close" {
+    let sin = File.stdin()!
+    let sout = File.stdout()!
+    let serr = File.stderr()!
+    sin.close()!
+    sout.close()!
+    serr.close()!
+    assert(sin.close().is_err(), "second close on stdio handle fails")
+}

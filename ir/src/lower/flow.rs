@@ -223,7 +223,7 @@ impl Lowering<'_> {
         let go = self.b.value(TyId::BOOL, Op::Binary { op: BinaryOp::Lt, left: position_op, right: len }, span);
         self.b.terminate(Terminator::Branch { condition: go, then: inner, otherwise: exit });
         self.b.switch_to(inner);
-        let value = self.b.value(element, Op::Index { object: list, index: position_op }, span);
+        let value = self.b.value(element, Op::Index { object: list, index: position_op, checked: true }, span);
         self.bind(item.pattern, value, span);
         self.open_loop(exit, step);
         self.block(&item.body);

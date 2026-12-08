@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::cache::Cache;
-use crate::manifest::{is_name, Manifest, PackageError, Source};
+use crate::manifest::{is_name, Manifest, PackageError, Requirement, Source};
+use crate::store::{Cached, Lock, Locked, Store, LOCK_FILE};
 
 /// Names no package may take: `std` is the standard library and `prelude` is its prelude module.
 pub const RESERVED: [&str; 2] = ["std", "prelude"];
@@ -115,6 +115,8 @@ pub struct Packages {
     pub list: Vec<Package>,
     /// Per package, the index of each package it imports by name; the std is not in it.
     pub links: Vec<HashMap<String, usize>>,
+    /// The cached packages the build uses, by name: what `mote.lock` should hold.
+    pub resolved: Lock,
 }
 
 impl Packages {
@@ -150,7 +152,7 @@ impl Packages {
             let linked = package.manifest.dependencies.iter().map(|dep| (dep.name.clone(), position[by_name[&dep.name]])).collect();
             links.push(linked);
         }
-        Ok(Packages { list, links })
+        Ok(Packages { list, links, resolved: Lock::default() })
     }
 
     /// The root package: the last.
@@ -158,30 +160,34 @@ impl Packages {
         self.list.last().expect("a root")
     }
 
-    /// Loads the root in `dir` and the packages its dependencies lead to, each once; a zip is unpacked into the cache of `home`. The dependencies of a package that came from a zip are the root's entries of those names.
+    /// Loads the root in `dir` and the packages its dependencies lead to, each once; a version dependency is taken from the package cache of `home`, as `mote.lock` pins it when the pin still fits.
     pub fn load(dir: &Path, std: Package, home: Option<&Path>) -> Result<Packages, PackageError> {
         let mut all = vec![Package::load(dir)?];
-        let mut zipped = vec![false];
         let mut seen: HashSet<PathBuf> = HashSet::new();
         seen.insert(canonical(dir, &all[0].manifest_file, 0, "")?);
-        let cache = home.map(Cache::at);
+        let store = home.map(Store::at);
+        let lock = Lock::read(dir)?;
+        let mut chosen: HashMap<String, Locked> = HashMap::new();
         let mut at = 0;
         while at < all.len() {
-            for wanted in all[at].manifest.dependencies.clone() {
-                let (file, base, dep) = if zipped[at] {
-                    let Some(entry) = all[0].manifest.dependencies.iter().find(|entry| entry.name == wanted.name) else {
-                        let message = format!("`{}` needs `{}`; add it", all[at].manifest.name, wanted.name);
-                        return Err(PackageError { file: all[0].manifest_file.clone(), line: 0, key: "dependencies".into(), message });
-                    };
-                    (all[0].manifest_file.clone(), all[0].dir.clone(), entry.clone())
-                } else {
-                    (all[at].manifest_file.clone(), all[at].dir.clone(), wanted)
-                };
+            let (file, base) = (all[at].manifest_file.clone(), all[at].dir.clone());
+            for dep in all[at].manifest.dependencies.clone() {
                 let key = format!("dependencies.{}", dep.name);
-                let there = base.join(&dep.path);
-                let real = match dep.source {
-                    Source::Path => canonical(&there, &file, dep.line, &key)?,
-                    Source::Zip => unpacked(&there, cache.as_ref(), &file, dep.line, &key)?,
+                let fail = |message: String| PackageError { file: file.clone(), line: dep.line, key: key.clone(), message };
+                let real = match &dep.source {
+                    Source::Path(path) => canonical(&base.join(path), &file, dep.line, &key)?,
+                    Source::Cache(requirement) => {
+                        if let Some(used) = chosen.get(&dep.name) {
+                            if !requirement.matches(&used.version) {
+                                return Err(fail(format!("needs {requirement}, but {} {} is in the build", dep.name, used.version)));
+                            }
+                            continue;
+                        }
+                        let store = store.as_ref().ok_or_else(|| fail("no mote home: set MOTE_HOME or HOME".to_string()))?;
+                        let cached = from_cache(store, &lock, &dep.name, requirement).map_err(fail)?;
+                        chosen.insert(dep.name.clone(), Locked { name: dep.name.clone(), version: cached.version, sha256: cached.sha256 });
+                        canonical(&cached.dir, &file, dep.line, &key)?
+                    }
                 };
                 if !seen.insert(real.clone()) {
                     continue;
@@ -191,22 +197,105 @@ impl Packages {
                     return Err(PackageError { file, line: dep.line, key, message: format!("the package there is named `{}`", loaded.manifest.name) });
                 }
                 all.push(loaded);
-                zipped.push(dep.source == Source::Zip);
             }
             at += 1;
         }
         let root = all.remove(0);
-        Packages::new(std, all, root)
+        let mut packages = Packages::new(std, all, root)?;
+        let mut resolved: Vec<Locked> = chosen.into_values().collect();
+        resolved.sort();
+        packages.resolved = Lock { packages: resolved };
+        Ok(packages)
+    }
+
+    /// Applies in-memory unsaved buffer overlays (updating existing files or inserting new modules).
+    pub fn apply_overlays(&mut self, overlays: &HashMap<PathBuf, String>) {
+        if overlays.is_empty() {
+            return;
+        }
+        let normalized_overlays: Vec<(PathBuf, &String)> = overlays.iter().map(|(p, text)| (canonical_or_normalized(p), text)).collect();
+        for package in &mut self.list[1..] {
+            let pkg_raw = package.dir.clone();
+            let pkg_canon = canonical_or_normalized(&pkg_raw);
+            for (path, text) in &normalized_overlays {
+                let rel_path = path.strip_prefix(&pkg_canon).or_else(|_| path.strip_prefix(&pkg_raw));
+                let Ok(sub) = rel_path else { continue };
+                let parts: Vec<String> = sub.components().filter_map(|c| match c {
+                    std::path::Component::Normal(s) => s.to_str().map(str::to_string),
+                    _ => None,
+                }).collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let in_tests = match parts[0].as_str() {
+                    "src" => false,
+                    "tests" => true,
+                    _ => continue,
+                };
+                let rest = &parts[1..];
+                let Some(last) = rest.last() else { continue };
+                let Some(stem) = last.strip_suffix(".mote") else { continue };
+                if !is_name(stem) || rest[..rest.len() - 1].iter().any(|dir| !is_name(dir)) {
+                    continue;
+                }
+                let rel = rest.join("/");
+                let bucket = if in_tests { &mut package.tests } else { &mut package.files };
+                if let Some(existing) = bucket.iter_mut().find(|f| f.rel == rel) {
+                    existing.text = (*text).clone();
+                } else {
+                    bucket.push(SourceFile { rel, name: shown(path), text: (*text).clone() });
+                    bucket.sort_by(|a, b| a.rel.cmp(&b.rel));
+                }
+            }
+        }
     }
 }
 
-/// The directory the zip at `path` unpacks to in the cache.
-fn unpacked(path: &Path, cache: Option<&Cache>, file: &str, line: u32, key: &str) -> Result<PathBuf, PackageError> {
-    let fail = |message: String| PackageError { file: file.to_string(), line, key: key.to_string(), message };
-    let bytes = fs::read(path).map_err(|_| fail(format!("no zip at {}", shown(path))))?;
-    let cache = cache.ok_or_else(|| fail("no mote home: set MOTE_HOME or HOME".to_string()))?;
-    let dir = cache.extract(&bytes).map_err(|message| fail(format!("{}: {message}", shown(path))))?;
-    canonical(&dir, file, line, key)
+fn canonical_or_normalized(path: &Path) -> PathBuf {
+    let mut stack: Vec<std::path::Component<'_>> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if matches!(stack.last(), Some(std::path::Component::Normal(_))) {
+                    stack.pop();
+                }
+            }
+            other => stack.push(other),
+        }
+    }
+    let clean: PathBuf = stack.iter().collect();
+    let mut tail: Vec<String> = Vec::new();
+    let mut cur = clean.as_path();
+    loop {
+        if let Ok(real) = fs::canonicalize(cur) {
+            let mut out = real;
+            for seg in tail.into_iter().rev() {
+                out.push(seg);
+            }
+            return out;
+        }
+        let Some(name) = cur.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+            return clean;
+        };
+        tail.push(name);
+        let Some(parent) = cur.parent() else {
+            return clean;
+        };
+        cur = parent;
+    }
+}
+
+/// The cached version of `name` to build with: the one `mote.lock` pins when the requirement accepts it, else the newest the requirement accepts.
+fn from_cache(store: &Store, lock: &Lock, name: &str, requirement: &Requirement) -> Result<Cached, String> {
+    if let Some(locked) = lock.get(name).filter(|locked| requirement.matches(&locked.version)) {
+        let cached = store.get(name, &locked.version).ok_or_else(|| format!("{name} {} (from {LOCK_FILE}) is not in the package cache; add it with `mote pkg add <file>`", locked.version))?;
+        if cached.sha256 != locked.sha256 {
+            return Err(format!("the cached {name} {} is not the archive {LOCK_FILE} pins; add that archive again, or delete {LOCK_FILE} to use this one", locked.version));
+        }
+        return Ok(cached);
+    }
+    store.best(name, requirement).ok_or_else(|| format!("no cached version of `{name}` matches {requirement}; add one with `mote pkg add <file>`"))
 }
 
 fn canonical(path: &Path, file: &str, line: u32, key: &str) -> Result<PathBuf, PackageError> {
@@ -416,87 +505,111 @@ mod tests {
         assert_eq!(found.to_string(), format!("{}:5: `dependencies.a`: dependency cycle a -> b -> a", shown(&real.join("mote.toml"))));
     }
 
-    /// An app whose manifest lists `entries` (name, source key, path) and holds the zip of each package in `deps/`.
-    fn app_with_zips(scratch: &Scratch, entries: &[(&str, &str, &str)], zips: &[(&str, &PathBuf)]) -> PathBuf {
-        let mut text = String::from("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n");
-        for (name, key, path) in entries {
-            text.push_str(&format!("{name} = {{ {key} = \"{path}\" }}\n"));
-        }
-        scratch.write("app/mote.toml", &text);
+    /// Puts version `version` of a package named `name` with these dependency lines into the cache of `home`.
+    fn cache(scratch: &Scratch, home: &Path, name: &str, version: &str, deps: &str) -> Cached {
+        let dir = scratch.path(&format!("src-{name}-{version}"));
+        scratch.write(&format!("src-{name}-{version}/mote.toml"), &format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n[dependencies]\n{deps}"));
+        scratch.write(&format!("src-{name}-{version}/src/lib.mote"), version);
+        let packed = crate::archive::pack(&dir).unwrap();
+        let file = scratch.path(&packed.file);
+        fs::write(&file, packed.bytes).unwrap();
+        Store::at(home).add(&file, None).unwrap().0
+    }
+
+    /// An app whose `[dependencies]` holds these lines.
+    fn app(scratch: &Scratch, deps: &str) -> PathBuf {
+        scratch.write("app/mote.toml", &format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\n{deps}"));
         scratch.write("app/src/main.mote", "");
-        for (file, dir) in zips {
-            let packed = crate::archive::pack(dir).unwrap();
-            let path = scratch.path("app").join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, packed.bytes).unwrap();
-        }
         scratch.path("app")
     }
 
     #[test]
-    fn zip_a_dependency_is_loaded_from_the_cache() {
+    fn cache_a_version_dependency_is_the_newest_cached_version_it_accepts() {
         let scratch = Scratch::new();
-        let pane = scratch.package("pane", "pane", &[], &[("lib.mote", "pub fn go() {}")]);
-        let app = app_with_zips(&scratch, &[("pane", "zip", "deps/pane.zip")], &[("deps/pane.zip", &pane)]);
         let home = scratch.path("home");
-        let packages = Packages::load(&app, std_package(), Some(&home)).unwrap();
-        assert_eq!(names(&packages), ["std", "pane", "app"]);
-        assert!(packages.list[1].dir.starts_with(fs::canonicalize(home.join("cache")).unwrap()));
-        assert_eq!(packages.list[1].files[0].text, "pub fn go() {}");
-        assert_eq!(packages.links[2], HashMap::from([("pane".to_string(), 1)]));
+        for version in ["1.0.0", "1.3.0", "2.0.0"] {
+            cache(&scratch, &home, "widget", version, "");
+        }
+        let packages = Packages::load(&app(&scratch, "widget = \"1.0\"\n"), std_package(), Some(&home)).unwrap();
+        assert_eq!(names(&packages), ["std", "widget", "app"]);
+        assert_eq!(packages.list[1].files[0].text, "1.3.0");
+        assert_eq!(packages.resolved.packages.iter().map(|locked| format!("{} {}", locked.name, locked.version)).collect::<Vec<_>>(), ["widget 1.3.0"]);
     }
 
     #[test]
-    fn zip_the_dependencies_of_a_zip_package_are_the_roots_entries_of_those_names() {
+    fn cache_the_lock_pins_a_version_while_the_requirement_accepts_it() {
         let scratch = Scratch::new();
-        let wire = scratch.package("wire", "wire", &[], &[("lib.mote", "")]);
-        let pane = scratch.package("pane", "pane", &[("wire", "../wire")], &[("lib.mote", "import wire\n")]);
-        let app = app_with_zips(&scratch, &[("pane", "zip", "deps/pane.zip"), ("wire", "zip", "deps/wire.zip")], &[("deps/pane.zip", &pane), ("deps/wire.zip", &wire)]);
-        let packages = Packages::load(&app, std_package(), Some(&scratch.path("home"))).unwrap();
-        assert_eq!(names(&packages), ["std", "wire", "pane", "app"]);
-        assert_eq!(packages.links[2], HashMap::from([("wire".to_string(), 1)]));
-    }
-
-    #[test]
-    fn zip_a_package_that_needs_a_name_the_root_lacks_is_an_error() {
-        let scratch = Scratch::new();
-        let pane = scratch.package("pane", "pane", &[("wire", "../wire")], &[("lib.mote", "")]);
-        let app = app_with_zips(&scratch, &[("pane", "zip", "deps/pane.zip")], &[("deps/pane.zip", &pane)]);
-        let found = Packages::load(&app, std_package(), Some(&scratch.path("home"))).unwrap_err();
-        assert_eq!(found.to_string(), format!("{}: `dependencies`: `pane` needs `wire`; add it", shown(&app.join("mote.toml"))));
-    }
-
-    #[test]
-    fn zip_the_same_zip_twice_is_one_package_and_a_changed_zip_is_another_directory() {
-        let scratch = Scratch::new();
-        let pane = scratch.package("pane", "pane", &[], &[("lib.mote", "a")]);
-        let app = app_with_zips(&scratch, &[("pane", "zip", "deps/pane.zip")], &[("deps/pane.zip", &pane)]);
         let home = scratch.path("home");
-        let first = Packages::load(&app, std_package(), Some(&home)).unwrap().list[1].dir.clone();
-        assert_eq!(Packages::load(&app, std_package(), Some(&home)).unwrap().list[1].dir, first);
-        fs::write(pane.join("src/lib.mote"), "b").unwrap();
-        app_with_zips(&scratch, &[("pane", "zip", "deps/pane.zip")], &[("deps/pane.zip", &pane)]);
-        let second = Packages::load(&app, std_package(), Some(&home)).unwrap().list[1].clone();
-        assert_ne!(second.dir, first);
-        assert_eq!(second.files[0].text, "b");
+        let old = cache(&scratch, &home, "widget", "1.0.0", "");
+        cache(&scratch, &home, "widget", "1.3.0", "");
+        let dir = app(&scratch, "widget = \"1\"\n");
+        Lock { packages: vec![Locked { name: "widget".into(), version: old.version, sha256: old.sha256.clone() }] }.write(&dir).unwrap();
+        assert_eq!(Packages::load(&dir, std_package(), Some(&home)).unwrap().list[1].files[0].text, "1.0.0");
+        app(&scratch, "widget = \"1.3\"\n");
+        assert_eq!(Packages::load(&dir, std_package(), Some(&home)).unwrap().list[1].files[0].text, "1.3.0");
     }
 
     #[test]
-    fn zip_a_missing_file_a_missing_home_a_bad_zip_and_another_name_are_errors_at_the_entry() {
+    fn cache_a_lock_the_cache_cannot_meet_is_an_error() {
         let scratch = Scratch::new();
-        let pane = scratch.package("pane", "pane", &[], &[("lib.mote", "")]);
-        let app = app_with_zips(&scratch, &[("pane", "zip", "deps/pane.zip"), ("gone", "zip", "deps/gone.zip")], &[("deps/pane.zip", &pane)]);
         let home = scratch.path("home");
-        let manifest = shown(&app.join("mote.toml"));
-        let no_home = Packages::load(&app, std_package(), None).unwrap_err();
-        assert_eq!(no_home.to_string(), format!("{manifest}:5: `dependencies.pane`: no mote home: set MOTE_HOME or HOME"));
-        let missing = Packages::load(&app, std_package(), Some(&home)).unwrap_err();
-        assert_eq!(missing.to_string(), format!("{manifest}:6: `dependencies.gone`: no zip at {}", shown(&app.join("deps/gone.zip"))));
-        fs::write(app.join("deps/gone.zip"), "not a zip").unwrap();
-        let bad = Packages::load(&app, std_package(), Some(&home)).unwrap_err();
-        assert!(bad.to_string().starts_with(&format!("{manifest}:6: `dependencies.gone`: {}: not a zip file: ", shown(&app.join("deps/gone.zip")))), "{bad}");
-        let renamed = app_with_zips(&scratch, &[("other", "zip", "deps/pane.zip")], &[("deps/pane.zip", &pane)]);
-        let found = Packages::load(&renamed, std_package(), Some(&home)).unwrap_err();
-        assert_eq!(found.to_string(), format!("{manifest}:5: `dependencies.other`: the package there is named `pane`"));
+        let cached = cache(&scratch, &home, "widget", "1.0.0", "");
+        let dir = app(&scratch, "widget = \"1\"\n");
+        let manifest = shown(&dir.join("mote.toml"));
+        Lock { packages: vec![Locked { name: "widget".into(), version: cached.version, sha256: "other".into() }] }.write(&dir).unwrap();
+        assert_eq!(Packages::load(&dir, std_package(), Some(&home)).unwrap_err().to_string(), format!("{manifest}:5: `dependencies.widget`: the cached widget 1.0.0 is not the archive mote.lock pins; add that archive again, or delete mote.lock to use this one"));
+        Lock { packages: vec![Locked { name: "widget".into(), version: "1.2.0".parse().unwrap(), sha256: "x".into() }] }.write(&dir).unwrap();
+        assert_eq!(Packages::load(&dir, std_package(), Some(&home)).unwrap_err().to_string(), format!("{manifest}:5: `dependencies.widget`: widget 1.2.0 (from mote.lock) is not in the package cache; add it with `mote pkg add <file>`"));
+    }
+
+    #[test]
+    fn cache_the_dependencies_of_a_cached_package_come_from_the_cache_too() {
+        let scratch = Scratch::new();
+        let home = scratch.path("home");
+        cache(&scratch, &home, "cable", "0.2.1", "");
+        cache(&scratch, &home, "widget", "1.0.0", "cable = \"0.2\"\n");
+        let packages = Packages::load(&app(&scratch, "widget = \"1\"\n"), std_package(), Some(&home)).unwrap();
+        assert_eq!(names(&packages), ["std", "cable", "widget", "app"]);
+        assert_eq!(packages.links[2], HashMap::from([("cable".to_string(), 1)]));
+        assert_eq!(packages.resolved.packages.len(), 2);
+    }
+
+    #[test]
+    fn cache_two_requirements_on_one_name_must_agree() {
+        let scratch = Scratch::new();
+        let home = scratch.path("home");
+        cache(&scratch, &home, "cable", "0.2.1", "");
+        cache(&scratch, &home, "cable", "0.3.0", "");
+        let widget = cache(&scratch, &home, "widget", "1.0.0", "cable = \"0.3\"\n");
+        let found = Packages::load(&app(&scratch, "cable = \"0.2\"\nwidget = \"1\"\n"), std_package(), Some(&home)).unwrap_err();
+        assert_eq!(found.to_string(), format!("{}:5: `dependencies.cable`: needs ^0.3, but cable 0.2.1 is in the build", shown(&widget.dir.join("mote.toml"))));
+    }
+
+    #[test]
+    fn cache_no_home_and_no_matching_version_are_errors_at_the_entry() {
+        let scratch = Scratch::new();
+        let home = scratch.path("home");
+        cache(&scratch, &home, "widget", "1.0.0", "");
+        let dir = app(&scratch, "widget = \"2\"\n");
+        let manifest = shown(&dir.join("mote.toml"));
+        assert_eq!(Packages::load(&dir, std_package(), None).unwrap_err().to_string(), format!("{manifest}:5: `dependencies.widget`: no mote home: set MOTE_HOME or HOME"));
+        assert_eq!(Packages::load(&dir, std_package(), Some(&home)).unwrap_err().to_string(), format!("{manifest}:5: `dependencies.widget`: no cached version of `widget` matches ^2; add one with `mote pkg add <file>`"));
+    }
+
+    #[test]
+    fn apply_overlays_updates_existing_and_adds_unsaved_files() {
+        let scratch = Scratch::new();
+        let app = scratch.package("app", "app", &[], &[("main.mote", "fn main() {}")]);
+        let mut packages = Packages::load(&app, std_package(), None).unwrap();
+        let mut overlays = HashMap::new();
+        overlays.insert(app.join("src/main.mote"), "fn main() { println(1) }".to_string());
+        overlays.insert(app.join("src/extra.mote"), "pub fn two() -> Int { return 2 }".to_string());
+        overlays.insert(app.join("tests/t1.mote"), "test \"a\" {}".to_string());
+        packages.apply_overlays(&overlays);
+        let root = packages.root();
+        assert_eq!(root.files.iter().map(|f| f.rel.as_str()).collect::<Vec<_>>(), ["extra.mote", "main.mote"]);
+        assert_eq!(root.files[1].text, "fn main() { println(1) }");
+        assert_eq!(root.files[0].text, "pub fn two() -> Int { return 2 }");
+        assert_eq!(root.tests[0].rel, "t1.mote");
     }
 }

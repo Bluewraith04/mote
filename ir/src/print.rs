@@ -106,6 +106,7 @@ impl Printer<'_> {
             Callee::Value(operand) => format!("value {}", self.operand(operand)),
             Callee::Intrinsic(name) => format!("intrinsic {}", self.interner.resolve(*name)),
             Callee::Native(def) => format!("native {}", self.interner.resolve(self.program.defs[*def].name)),
+            Callee::TraitObjMethod { method, method_index, .. } => format!("dyn_method {}#{method_index}", self.interner.resolve(self.program.defs[*method].name)),
         }
     }
 
@@ -138,8 +139,8 @@ impl Printer<'_> {
             Op::SetField { object, index, value } => format!("set_field {}.{index}, {}", self.operand(object), self.operand(value)),
             Op::TupleField { object, index } => format!("tuple_field {}.{index}", self.operand(object)),
             Op::Len(a) => format!("len {}", self.operand(a)),
-            Op::Index { object, index } => format!("index {}[{}]", self.operand(object), self.operand(index)),
-            Op::SetIndex { object, index, value } => format!("set_index {}[{}], {}", self.operand(object), self.operand(index), self.operand(value)),
+            Op::Index { object, index, checked } => format!("{} {}[{}]", if *checked { "index" } else { "index_unchecked" }, self.operand(object), self.operand(index)),
+            Op::SetIndex { object, index, value, checked } => format!("{} {}[{}], {}", if *checked { "set_index" } else { "set_index_unchecked" }, self.operand(object), self.operand(index), self.operand(value)),
             Op::Slice { object, start, end, inclusive, step } => {
                 format!("slice {}[{}..{}{}{}]", self.operand(object), self.bound(start), if *inclusive { "=" } else { "" }, self.bound(end), step.as_ref().map_or(String::new(), |s| format!("..{}", self.operand(s))))
             }
@@ -234,5 +235,6 @@ pub(crate) fn conversion_name(conversion: Conversion) -> &'static str {
         Conversion::Narrow => "narrow",
         Conversion::Adapt => "adapt",
         Conversion::ToView => "to_view",
+        Conversion::ToTraitObj => "to_trait_obj",
     }
 }

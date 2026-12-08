@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use cranelift_module::{default_libcall_names, DataDescription, DataId, FuncId as ClifFunc, Linkage, Module as ClifModule};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use mote_abi::{
-    CodeTable, DebugFunction, DebugTable, LinkImage, Place as DebugPlace, TypeImage, DIRECTORY_CODE, DIRECTORY_DEBUG, DIRECTORY_FAILURE, DIRECTORY_FAULTS, DIRECTORY_FLAGS, DIRECTORY_FLAG_SINGLE_THREADED, DIRECTORY_INITS, DIRECTORY_LINK,
+    CodeTable, DebugFunction, DebugTable, LinkImage, Place as DebugPlace, TypeImage, DIRECTORY_CODE, DIRECTORY_DEBUG, DIRECTORY_FAILURE, DIRECTORY_FAULTS, DIRECTORY_INITS, DIRECTORY_LINK,
     DIRECTORY_META, DIRECTORY_NATIVES, DIRECTORY_TYPES, DIRECTORY_WORDS, DIRECTORY_WORDS_OF_CODE,
 };
 use mote_base::Interner;
@@ -95,9 +95,15 @@ impl DebugBuilder<'_> {
 
 /// Compiles start-up and the entry to an object file whose `mote_run` runs them and whose `mote_tables` leads to the tables of the program; `libraries` has one entry for each library of the program, in the order of its link table, and `resolve` says where a span lies.
 pub fn compile_object(module: &Module, program: &mut Program, interner: &Interner, entry: EntryKind, error_text: Option<FuncId>, libraries: Vec<ObjectLibrary>, resolve: Resolve) -> Result<Vec<u8>, CompileError> {
-    let builder = ObjectBuilder::new(isa(true)?, "mote", default_libcall_names()).map_err(CompileError::internal)?;
+    compile_object_with(module, program, interner, entry, error_text, libraries, resolve, "speed_and_size")
+}
+
+/// Like `compile_object`, with an explicit Cranelift `opt_level` (`"none"`, `"speed"`, or `"speed_and_size"`).
+#[allow(clippy::too_many_arguments)]
+pub fn compile_object_with(module: &Module, program: &mut Program, interner: &Interner, entry: EntryKind, error_text: Option<FuncId>, libraries: Vec<ObjectLibrary>, resolve: Resolve, opt_level: &str) -> Result<Vec<u8>, CompileError> {
+    let builder = ObjectBuilder::new(isa(true, opt_level)?, "mote", default_libcall_names()).map_err(CompileError::internal)?;
     let statics: Vec<bool> = libraries.iter().map(|library| library.archive).collect();
-    let Lowered { module: mut out, faults, types, safepoints, debug, roots, link, native_slots, failure, single_threaded, .. } = lower(ObjectModule::new(builder), module, program, interner, Some(entry), error_text, &statics, true)?;
+    let Lowered { module: mut out, faults, types, safepoints, debug, roots, link, native_slots, failure, .. } = lower(ObjectModule::new(builder), module, program, interner, Some(entry), error_text, &statics, true)?;
     let files: Vec<String> = libraries.iter().map(|library| library.file.clone()).collect();
     let meta = meta::build(program, interner, &types);
 
@@ -169,9 +175,6 @@ pub fn compile_object(module: &Module, program: &mut Program, interner: &Interne
     }
     pointers.push((DIRECTORY_INITS, define(&mut out, "table_inits", Linkage::Local, &init_words)?));
     contents[(DIRECTORY_INITS + 1) * 8..(DIRECTORY_INITS + 2) * 8].copy_from_slice(&(inits.len() as u64).to_le_bytes());
-    if single_threaded {
-        contents[DIRECTORY_FLAGS * 8..(DIRECTORY_FLAGS + 1) * 8].copy_from_slice(&(DIRECTORY_FLAG_SINGLE_THREADED as u64).to_le_bytes());
-    }
 
     directory.define(contents.into_boxed_slice());
     directory.set_align(8);

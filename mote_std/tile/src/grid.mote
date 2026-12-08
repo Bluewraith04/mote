@@ -1,4 +1,5 @@
 // The cells of a screen and the text that updates a terminal to show them.
+import std.bytes.{ Bytes }
 import { clear_screen, move_to, reset_style } from term
 import Style from term
 import { glyphs, width_of } from ._glyphs
@@ -69,10 +70,10 @@ pub class Grid {
 
     /// The text that makes a terminal showing `before` show this grid: all of it when there is no `before` or it has another size, else only the runs of cells that differ.
     pub fn diff(self, before: Grid?) -> String {
-        var out = ""
+        var out = Bytes.with_capacity(self.rows * self.cols * 4)
         var all = before == null
         if before != null && (before.rows != self.rows || before.cols != self.cols) { all = true }
-        if all { out = clear_screen() }
+        if all { out.extend(clear_screen().byte_span()) }
         let blank = Style {}
         var shown: Style? = null
         var cursor_row = -1
@@ -88,18 +89,18 @@ pub class Grid {
                     continue
                 }
                 if cursor_row != row || cursor_col != col {
-                    out = out + move_to(row, col)
+                    out.extend(move_to(row, col).byte_span())
                 }
                 if shown == null || shown! != now.style {
-                    out = out + now.style.codes()
+                    out.extend(now.style.codes().byte_span())
                     shown = now.style
                 }
-                out = out + now.glyph
+                out.extend(now.glyph.byte_span())
                 cursor_row = row
                 cursor_col = col + width_of(now.glyph)
             }
         }
-        if shown != null { out = out + reset_style() }
-        return out
+        if shown != null { out.extend(reset_style().byte_span()) }
+        return out.to_string() ?? ""
     }
 }

@@ -45,7 +45,7 @@ fn largest<T: Ord>(a: T, b: T) -> T {
 struct Closer: (Closeable) {
     log: Sender<String>
 
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         self.log.send("closed")
         return Ok(null)
     }

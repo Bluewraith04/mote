@@ -41,7 +41,7 @@ pub fn encode_string(text: String, alphabet: Alphabet = Alphabet.Standard, padde
 }
 
 /// The bytes of the text; the padding may be left out, but a padding that is there must be right.
-pub fn decode(text: String, alphabet: Alphabet = Alphabet.Standard) -> Result<[UInt8], Error> {
+pub fn decode(text: String, alphabet: Alphabet = Alphabet.Standard) -> Result<[UInt8], StdError> {
     let codes = text.bytes()
     var end = codes.len()
     var padding = 0
@@ -50,17 +50,17 @@ pub fn decode(text: String, alphabet: Alphabet = Alphabet.Standard) -> Result<[U
         padding += 1
     }
     if padding > 0 && codes.len() % 4 != 0 {
-        return Err(Error.new(ErrorKind.InvalidData, "base64 padding is misplaced"))
+        return Err(StdError.new(ErrorKind.InvalidData, "base64 padding is misplaced"))
     }
     if end % 4 == 1 {
-        return Err(Error.new(ErrorKind.InvalidData, "base64 text has a lone character"))
+        return Err(StdError.new(ErrorKind.InvalidData, "base64 text has a lone character"))
     }
     var values: List<Int> = []
     var at = 0
     while at < end {
         let value = sextet(codes.get(at) as Int, alphabet)
         if value < 0 {
-            return Err(Error.new(ErrorKind.InvalidData, "not a base64 character at ${at}"))
+            return Err(StdError.new(ErrorKind.InvalidData, "not a base64 character at ${at}"))
         }
         values.push(value)
         at += 1
@@ -87,9 +87,9 @@ pub fn decode(text: String, alphabet: Alphabet = Alphabet.Standard) -> Result<[U
 }
 
 /// The string the text decodes to, an `Err` when the bytes are not UTF-8.
-pub fn decode_string(text: String, alphabet: Alphabet = Alphabet.Standard) -> Result<String, Error> {
+pub fn decode_string(text: String, alphabet: Alphabet = Alphabet.Standard) -> Result<String, StdError> {
     let bytes = decode(text, alphabet)?
     let made = String.from_bytes(bytes)
-    if made == null { return Err(Error.new(ErrorKind.InvalidData, "base64 text is not UTF-8")) }
+    if made == null { return Err(StdError.new(ErrorKind.InvalidData, "base64 text is not UTF-8")) }
     return Ok(made)
 }

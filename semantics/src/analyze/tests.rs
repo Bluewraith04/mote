@@ -8,7 +8,7 @@ use crate::program::{Init, Instance, Program};
 use crate::resolve::resolve;
 use crate::testing::{parse_sources, path_text};
 
-const SYNC: &str = "extend<T> Task<T> {\n pub fn await(self) {}\n}\nextend<T> Sender<T> {\n pub fn send(self, v: T) {}\n}\nextend<T> Receiver<T> {\n pub fn recv(self) {}\n}\nextend<T> Mutex<T> {\n pub fn lock(self, work: Send (var T) -> Null) {}\n pub fn get(self) {}\n pub fn set(self, v: T) {}\n}\nextern \"lib\" {\n @blocking\n pub fn sleep()\n}";
+const SYNC: &str = "extend<T> Task<T> {\n pub fn await(self) {}\n}\nextend<T> Sender<T> {\n pub fn send(self, v: T) {}\n}\nextend<T> Receiver<T> {\n pub fn recv(self) {}\n}\nextend<T> Mutex<T> {\n pub fn lock(self, work: Send fn(var T) -> Null) {}\n pub fn get(self) {}\n pub fn set(self, v: T) {}\n}\nextern \"lib\" {\n @blocking\n pub fn sleep()\n}";
 
 struct Built {
     program: Program,

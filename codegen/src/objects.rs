@@ -139,6 +139,12 @@ impl Lowering<'_, '_, '_> {
             let order = self.b.inst_results(call)[0];
             return Ok(Some(self.b.ins().icmp_imm(cc, order, 0)));
         }
+        if matches!(self.env.program.types.kind(ty), mote_semantics::TyKind::Builtin { kind: mote_semantics::BuiltinTy::Pointer, .. }) && matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
+            let num = Num::Int { bits: 64, signed: false };
+            let (a, b) = (self.num_operand(left, num)?, self.num_operand(right, num)?);
+            let cc = if op == BinaryOp::Eq { IntCC::Equal } else { IntCC::NotEqual };
+            return Ok(Some(self.b.ins().icmp(cc, a, b)));
+        }
         if self.repr(ty)? == crate::values::Repr::Num(Num::Ref) && matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
             let id = self.env.types.id(ty);
             let null = matches!(left, Operand::Const(Const::Null)) || matches!(right, Operand::Const(Const::Null));

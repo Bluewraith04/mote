@@ -2,18 +2,18 @@
 import std.traits as traits
 
 pub fn range(n: Int) -> List<Int> {
-    var out: List<Int> = []
+    var out = List<Int>.with_capacity(if n > 0 { n } else { 0 })
     for i in 0..n { out.push(i) }
     return out
 }
 
-pub fn map<T, U>(xs: List<T>, change: (T) -> U) -> List<U> {
-    var out: List<U> = []
+pub fn map<T, U>(xs: List<T>, change: fn(T) -> U) -> List<U> {
+    var out = List<U>.with_capacity(xs.len())
     for x in xs { out.push(change(x)) }
     return out
 }
 
-pub fn flat_map<T, U>(xs: List<T>, change: (T) -> List<U>) -> List<U> {
+pub fn flat_map<T, U>(xs: List<T>, change: fn(T) -> List<U>) -> List<U> {
     var out: List<U> = []
     for x in xs {
         for y in change(x) { out.push(y) }
@@ -21,7 +21,7 @@ pub fn flat_map<T, U>(xs: List<T>, change: (T) -> List<U>) -> List<U> {
     return out
 }
 
-pub fn filter<T>(xs: List<T>, keep: (T) -> Bool) -> List<T> {
+pub fn filter<T>(xs: List<T>, keep: fn(T) -> Bool) -> List<T> {
     var out: List<T> = []
     for x in xs {
         if keep(x) { out.push(x) }
@@ -29,14 +29,14 @@ pub fn filter<T>(xs: List<T>, keep: (T) -> Bool) -> List<T> {
     return out
 }
 
-pub fn find<T>(xs: List<T>, test: (T) -> Bool) -> T? {
+pub fn find<T>(xs: List<T>, test: fn(T) -> Bool) -> T? {
     for x in xs {
         if test(x) { return Some(x) }
     }
     return None
 }
 
-pub fn find_index<T>(xs: List<T>, test: (T) -> Bool) -> Int? {
+pub fn find_index<T>(xs: List<T>, test: fn(T) -> Bool) -> Int? {
     var i = 0
     while i < xs.len() {
         if test(xs[i]) { return Some(i) }
@@ -45,21 +45,21 @@ pub fn find_index<T>(xs: List<T>, test: (T) -> Bool) -> Int? {
     return None
 }
 
-pub fn any<T>(xs: List<T>, test: (T) -> Bool) -> Bool {
+pub fn any<T>(xs: List<T>, test: fn(T) -> Bool) -> Bool {
     for x in xs {
         if test(x) { return true }
     }
     return false
 }
 
-pub fn all<T>(xs: List<T>, test: (T) -> Bool) -> Bool {
+pub fn all<T>(xs: List<T>, test: fn(T) -> Bool) -> Bool {
     for x in xs {
         if !test(x) { return false }
     }
     return true
 }
 
-pub fn fold<T, A>(xs: List<T>, start: A, step: (A, T) -> A) -> A {
+pub fn fold<T, A>(xs: List<T>, start: A, step: fn(A, T) -> A) -> A {
     var total = start
     for x in xs { total = step(total, x) }
     return total
@@ -72,7 +72,7 @@ pub fn sum(xs: List<Int>) -> Int {
 }
 
 pub fn reverse<T>(xs: List<T>) -> List<T> {
-    var out: List<T> = []
+    var out = List<T>.with_capacity(xs.len())
     var i = xs.len() - 1
     while i >= 0 {
         out.push(xs[i])
@@ -87,7 +87,7 @@ pub fn take<T>(xs: List<T>, n: Int) -> List<T> {
 }
 
 pub fn enumerate<T>(xs: List<T>) -> List<(Int, T)> {
-    var out: List<(Int, T)> = []
+    var out = List<(Int, T)>.with_capacity(xs.len())
     var i = 0
     while i < xs.len() {
         out.push((i, xs[i]))
@@ -103,13 +103,13 @@ pub fn contains<T: traits.Eq>(xs: List<T>, value: T) -> Bool {
     return false
 }
 
-pub fn sort_by<T>(xs: List<T>, less: (T, T) -> Bool) -> List<T> {
+pub fn sort_by<T>(xs: List<T>, less: fn(T, T) -> Bool) -> List<T> {
     let n = xs.len()
     if n < 2 { return xs.clone() }
     let mid = n / 2
     let left = sort_by(xs.slice(0, mid).to_list(), less)
     let right = sort_by(xs.slice(mid, n).to_list(), less)
-    var out: List<T> = []
+    var out = List<T>.with_capacity(n)
     var i = 0
     var j = 0
     while i < left.len() && j < right.len() {

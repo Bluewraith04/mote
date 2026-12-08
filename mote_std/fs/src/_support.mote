@@ -1,7 +1,7 @@
 // The error for a negated errno, and the metadata the external library gave, as values.
 
 // The error for the negated errno an external call gave, naming what was asked.
-pub fn failure(code: Int, what: String) -> Error {
+pub fn failure(code: Int, what: String) -> StdError {
     let errno = -code
     var kind = ErrorKind.Other
     var text = "error ${errno}"
@@ -47,7 +47,7 @@ pub fn failure(code: Int, what: String) -> Error {
     } else if errno == 40 {
         text = "too many levels of symbolic links"
     }
-    return Error.new(kind, "${what}: ${text}")
+    return StdError.new(kind, "${what}: ${text}")
 }
 
 /// What a path is.

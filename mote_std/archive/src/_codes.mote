@@ -19,10 +19,10 @@ pub fn kind_code(kind: EntryKind) -> Int {
     }
 }
 
-pub fn failed(code: Int, error: [UInt8]) -> Error {
+pub fn failed(code: Int, error: [UInt8]) -> StdError {
     let size = if -code - 1 < error.len() { -code - 1 } else { error.len() }
     let message = String.from_bytes(error.slice(0, size))
-    return Error.new(ErrorKind.InvalidData, "archive: " + (if message == null { "bad archive" } else { message }))
+    return StdError.new(ErrorKind.InvalidData, "archive: " + (if message == null { "bad archive" } else { message }))
 }
 
 pub fn kind_of(code: Int) -> EntryKind {

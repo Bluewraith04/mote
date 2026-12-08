@@ -6,4 +6,8 @@
 /mote_std/*/lib/x86_64-windows/
 /demo/
 /mote_pkg/
+/tools/mote-lsp/lib/x86_64-linux/
+/tools/mote-lsp/lib/x86_64-windows/
+/tools/mote-lsp/target/
+/editors/zed/target/
 **/reference.md

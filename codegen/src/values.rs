@@ -4,7 +4,7 @@ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{types, InstBuilder, MemFlags, StackSlot, StackSlotData, StackSlotKind, Type, Value};
 use mote_abi::{align_up, FaultKind, Kind, PairPayload, Scalar, TypeId, BOX_VALUE_OFFSET};
 use mote_ir::{Const, Inst, Op, Operand, RegId};
-use mote_semantics::{BinaryOp, TyId, TyKind};
+use mote_semantics::{BinaryOp, BuiltinTy, TyId, TyKind};
 
 use crate::function::{class, clif_type, op_name, Lowering};
 use crate::scalar::Num;
@@ -106,7 +106,7 @@ impl Lowering<'_, '_, '_> {
         Ok(match &info.kind {
             Kind::Unit => Repr::Nothing,
             Kind::Scalar(scalar) => Repr::Num(Num::from_scalar(*scalar)),
-            Kind::Struct(_) | Kind::Enum(_) | Kind::Pair | Kind::FixedArray(..) => size_repr(info.layout.size),
+            Kind::Struct(_) | Kind::Enum(_) | Kind::Pair | Kind::TraitObj | Kind::FixedArray(..) => size_repr(info.layout.size),
             Kind::Optional(_) if !info.is_reference() => size_repr(info.layout.size),
             _ if info.is_reference() => Repr::Num(Num::Ref),
             _ => return Err(internal("a type with no representation")),
@@ -119,7 +119,12 @@ impl Lowering<'_, '_, '_> {
 
     /// A slot that holds a value of this many bytes, with room past it for a word read at its end.
     pub(crate) fn new_slot(&mut self, size: u32) -> StackSlot {
-        self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size.div_ceil(8) * 8 + 8, 3))
+        self.new_aligned_slot(size, if size >= 16 { 16 } else { 8 })
+    }
+
+    pub(crate) fn new_aligned_slot(&mut self, size: u32, align: u32) -> StackSlot {
+        let shift = if align >= 16 { 4 } else { 3 };
+        self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, size.div_ceil(8) * 8 + 8, shift))
     }
 
     pub(crate) fn slot_addr(&mut self, slot: StackSlot) -> Addr {
@@ -307,6 +312,10 @@ impl Lowering<'_, '_, '_> {
         match scalar {
             Scalar::F32 => self.b.ins().f32const(0.0),
             Scalar::F64 => self.b.ins().f64const(0.0),
+            Scalar::V128 => {
+                let handle = self.b.func.dfg.constants.insert(vec![0u8; 16].into());
+                self.b.ins().vconst(types::I8X16, handle)
+            }
             other => self.b.ins().iconst(clif_type(other), 0),
         }
     }
@@ -493,6 +502,11 @@ impl Lowering<'_, '_, '_> {
             Op::Field { object, index } | Op::TupleField { object, index } => {
                 let reg = Self::reg_of(object)?;
                 let id = self.reg_type(reg);
+                if matches!(self.env.program.types.kind(self.function.regs[reg].ty), TyKind::Builtin { kind: BuiltinTy::Pointer, .. }) && *index == 0 {
+                    let addr = self.num_operand(object, Num::Int { bits: 64, signed: false })?;
+                    self.set(inst.dest, Some(addr));
+                    return Ok(());
+                }
                 let info = self.env.types.table.get(id);
                 if let (Kind::Class(_), Some(shape)) = (&info.kind, &info.object) {
                     let field = *shape.fields.get(*index as usize).ok_or_else(|| internal("a field that is missing"))?;
@@ -535,15 +549,15 @@ impl Lowering<'_, '_, '_> {
             }
             Op::Slice { object, start, end, inclusive, step } => self.slice(inst, object, (start, end, *inclusive), step.as_ref()),
             Op::SetSlice { object, start, end, inclusive, value } => self.set_slice(inst, object, (start, end, *inclusive), value),
-            Op::Index { object, index } => {
-                let (at, element) = self.element(object, index, inst, &mismatch)?;
+            Op::Index { object, index, checked } => {
+                let (at, element) = self.element(object, index, *checked, inst, &mismatch)?;
                 match at {
                     Some(at) => self.read_into(inst.dest, at, element),
                     None => Ok(()),
                 }
             }
-            Op::SetIndex { object, index, value } => {
-                let (at, element) = self.element(object, index, inst, &mismatch)?;
+            Op::SetIndex { object, index, value, checked } => {
+                let (at, element) = self.element(object, index, *checked, inst, &mismatch)?;
                 match at {
                     Some(at) => self.write(at, element, value),
                     None => Ok(()),
@@ -623,12 +637,20 @@ impl Lowering<'_, '_, '_> {
             Op::Convert { conversion, operand } => self.convert(inst, *conversion, operand, &mismatch),
             Op::IsType { operand, ty } => {
                 let reg = Self::reg_of(operand)?;
-                if matches!(self.env.program.types.kind(self.function.regs[reg].ty), TyKind::Any) {
+                let reg_kind = self.env.program.types.kind(self.function.regs[reg].ty).clone();
+                if matches!(reg_kind, TyKind::Any | TyKind::TraitObj { .. }) {
+                    let is_trait_obj = matches!(reg_kind, TyKind::TraitObj { .. });
                     let result = match self.env.program.types.kind(*ty).clone() {
                         TyKind::Any => self.b.ins().iconst(types::I8, 1),
                         TyKind::Union(ms) => {
                             let at = self.reg_addr(reg)?;
-                            let word = self.load(types::I64, at);
+                            let word = if is_trait_obj {
+                                let vtable = self.load(types::I64, at);
+                                let header = self.load(types::I64, Addr { base: vtable, offset: 0 });
+                                self.b.ins().band_imm(header, 0xFFFF_FFFF)
+                            } else {
+                                self.load(types::I64, at)
+                            };
                             let mut result = self.b.ins().iconst(types::I8, 0);
                             for m in ms {
                                 let id = self.env.types.id(m);
@@ -639,7 +661,13 @@ impl Lowering<'_, '_, '_> {
                         }
                         _ => {
                             let at = self.reg_addr(reg)?;
-                            let word = self.load(types::I64, at);
+                            let word = if is_trait_obj {
+                                let vtable = self.load(types::I64, at);
+                                let header = self.load(types::I64, Addr { base: vtable, offset: 0 });
+                                self.b.ins().band_imm(header, 0xFFFF_FFFF)
+                            } else {
+                                self.load(types::I64, at)
+                            };
                             let id = self.env.types.id(*ty);
                             self.b.ins().icmp_imm(IntCC::Equal, word, i64::from(id.raw()))
                         }
@@ -666,18 +694,25 @@ impl Lowering<'_, '_, '_> {
             }
             Op::UnionPayload { operand, ty } => {
                 let reg = Self::reg_of(operand)?;
-                if !matches!(self.env.program.types.kind(self.function.regs[reg].ty), TyKind::Any) {
+                let from_kind = self.env.program.types.kind(self.function.regs[reg].ty).clone();
+                if !matches!(from_kind, TyKind::Any | TyKind::TraitObj { .. }) {
                     self.union_members(reg, &mismatch)?;
                 }
                 let dest = Self::dest_reg(inst)?;
                 let to = self.env.types.id(*ty);
-                if matches!(self.env.program.types.kind(*ty), TyKind::Union(_) | TyKind::Any) {
+                if matches!(self.env.program.types.kind(*ty), TyKind::Union(_) | TyKind::Any | TyKind::TraitObj { .. }) {
                     let (from, into) = (self.reg_addr(reg)?, self.reg_addr(dest)?);
                     self.copy_mem(into, from, 16);
                     return Ok(());
                 }
                 let at = self.reg_addr(reg)?;
-                if self.env.types.table.pair_payload(to) == PairPayload::Boxed {
+                let is_boxed = if let TyKind::TraitObj { trait_def, .. } = from_kind {
+                    !self.env.types.table.get(to).is_reference()
+                        && (self.env.types.table.pair_payload(to) == PairPayload::Boxed || trait_needs_box(self.env.program, trait_def))
+                } else {
+                    self.env.types.table.pair_payload(to) == PairPayload::Boxed
+                };
+                if is_boxed {
                     let boxed = self.load(types::I64, at.at(8));
                     return self.read_into(inst.dest, Addr { base: boxed, offset: BOX_VALUE_OFFSET as i32 }, to);
                 }
@@ -838,18 +873,20 @@ impl Lowering<'_, '_, '_> {
         self.read_into(dest, at.at(field.offset), field.ty)
     }
 
-    /// The address of the element of a fixed array at the index, after the bounds check.
-    fn element(&mut self, object: &Operand, index: &Operand, inst: &Inst, mismatch: &dyn Fn() -> CompileError) -> Result<(Option<Addr>, TypeId), CompileError> {
+    /// The address of the element of a fixed array at the index, after the bounds check when `checked` is true.
+    fn element(&mut self, object: &Operand, index: &Operand, checked: bool, inst: &Inst, mismatch: &dyn Fn() -> CompileError) -> Result<(Option<Addr>, TypeId), CompileError> {
         let reg = Self::reg_of(object)?;
         let id = self.reg_type(reg);
         if matches!(self.env.types.table.get(id).kind, Kind::Array(_) | Kind::List(_)) {
-            let (at, element) = self.sequence_element(object, index, inst.span)?;
+            let (at, element) = self.sequence_element(object, index, inst.span, checked)?;
             return Ok((Some(at), element));
         }
         let Kind::FixedArray(element, count) = self.env.types.table.get(id).kind else { return Err(mismatch()) };
         let at = self.index_value(index)?;
-        let outside = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, at, i64::from(count));
-        self.fault_if(outside, FaultKind::IndexOutOfRange, inst.span);
+        if checked {
+            let outside = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, at, i64::from(count));
+            self.fault_if(outside, FaultKind::IndexOutOfRange, inst.span);
+        }
         if self.repr_of(id)? == Repr::Nothing {
             return Ok((None, element));
         }
@@ -941,6 +978,38 @@ impl Lowering<'_, '_, '_> {
                 self.built(building);
                 Ok(())
             }
+            Conversion::ToTraitObj => {
+                if !matches!(info.kind, Kind::TraitObj) {
+                    return Err(mismatch());
+                }
+                let held = self.ty_of(operand);
+                if matches!(self.env.program.types.kind(held), TyKind::TraitObj { .. }) {
+                    return self.copy_value(dest, operand);
+                }
+                let dest_ty = self.function.regs[Self::dest_reg(inst)?].ty;
+                let TyKind::TraitObj { trait_def, args: trait_args, .. } = self.env.program.types.kind(dest_ty).clone() else {
+                    return Err(mismatch());
+                };
+                let key = mote_ir::VtableKey { concrete: held, trait_def, trait_args };
+                let &(vtable_data, boxed) = self.env.vtables.get(&key).ok_or_else(|| internal("missing vtable for dyn conversion"))?;
+                let held_id = self.env.types.id(held);
+                let building = self.building(dest, &[operand])?;
+                let global = self.env.clif.declare_data_in_func(vtable_data, self.b.func);
+                let vtable_ptr = self.b.ins().symbol_value(types::I64, global);
+                self.store(vtable_ptr, building.at);
+                let zero = self.b.ins().iconst(types::I64, 0);
+                self.store(zero, building.at.at(8));
+                if boxed {
+                    let boxed_id = self.env.types.boxed(held);
+                    let boxed_ref = self.alloc(boxed_id);
+                    self.write(Addr { base: boxed_ref, offset: BOX_VALUE_OFFSET as i32 }, held_id, operand)?;
+                    self.store_reference(boxed_ref, building.at.at(8));
+                } else {
+                    self.write(building.at.at(8), held_id, operand)?;
+                }
+                self.built(building);
+                Ok(())
+            }
             Conversion::Narrow | Conversion::Adapt | Conversion::ToView => Err(internal(&format!("the conversion {conversion:?}, which the lowering expands"))),
         }
     }
@@ -948,6 +1017,14 @@ impl Lowering<'_, '_, '_> {
 
 fn size_repr(size: u32) -> Repr {
     if size == 0 { Repr::Nothing } else { Repr::Mem(size) }
+}
+
+/// Whether any method on `trait_def` takes `var self` (requiring value types to be heap-boxed in `dyn Trait`).
+fn trait_needs_box(program: &mote_semantics::Program, trait_def: mote_semantics::DefId) -> bool {
+    let mote_semantics::DefKind::Trait(item) = &program.defs[trait_def].kind else { return false };
+    item.methods
+        .iter()
+        .any(|&m| program.defs[m].function().is_some_and(|f| f.receiver == mote_semantics::Receiver::Write))
 }
 
 /// The integer type of an enum's tag.

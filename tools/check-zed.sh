@@ -19,11 +19,11 @@ if ! command -v tree-sitter >/dev/null; then
   exit 2
 fi
 
-for file in "$zed/extension.toml" "$language/config.toml" "$language/highlights.scm" "$language/brackets.scm" "$language/indents.scm" "$language/outline.scm" "$language/overrides.scm"; do
+for file in "$zed/extension.toml" "$zed/Cargo.toml" "$zed/src/lib.rs" "$language/config.toml" "$language/highlights.scm" "$language/brackets.scm" "$language/indents.scm" "$language/outline.scm" "$language/overrides.scm"; do
   [ -f "$file" ] || fail "missing ${file#"$root"/}"
 done
 
-for key in id name version schema_version '\[grammars.mote\]' repository rev path; do
+for key in id name version schema_version '\[grammars.mote\]' '\[language_servers.mote-lsp\]' repository rev path; do
   grep -q "^$key" "$zed/extension.toml" || fail "extension.toml has no $key"
 done
 grep -q '^grammar = "mote"' "$language/config.toml" || fail "config.toml does not name the grammar mote"

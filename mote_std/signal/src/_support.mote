@@ -2,16 +2,25 @@
 import Signal from .signal
 
 pub fn signal_of(number: Int) -> Signal? {
-    for each in [Signal.Hangup, Signal.Interrupt, Signal.Quit, Signal.User1, Signal.User2, Signal.Alarm, Signal.Terminate, Signal.Child, Signal.Continue, Signal.WindowChange] {
-        if each.number() == number { return each }
+    return match number {
+        1 => Signal.Hangup
+        2 => Signal.Interrupt
+        3 => Signal.Quit
+        10 => Signal.User1
+        12 => Signal.User2
+        14 => Signal.Alarm
+        15 => Signal.Terminate
+        17 => Signal.Child
+        18 => Signal.Continue
+        28 => Signal.WindowChange
+        _ => null
     }
-    return null
 }
 
-pub fn failure(code: Int, what: String) -> Error {
+pub fn failure(code: Int, what: String) -> StdError {
     let errno = -code
-    if errno == 3 { return Error.new(ErrorKind.NotFound, "${what}: no such process") }
-    if errno == 1 { return Error.new(ErrorKind.PermissionDenied, "${what}: operation not permitted") }
-    if errno == 24 { return Error.new(ErrorKind.Other, "${what}: too many subscriptions") }
-    return Error.new(ErrorKind.Other, "${what}: error ${errno}")
+    if errno == 3 { return StdError.new(ErrorKind.NotFound, "${what}: no such process") }
+    if errno == 1 { return StdError.new(ErrorKind.PermissionDenied, "${what}: operation not permitted") }
+    if errno == 24 { return StdError.new(ErrorKind.Other, "${what}: too many subscriptions") }
+    return StdError.new(ErrorKind.Other, "${what}: error ${errno}")
 }

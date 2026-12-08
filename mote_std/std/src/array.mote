@@ -1,8 +1,8 @@
 // Array reductions, scans, search, transforms, constructors, and methods.
 // Works uniformly on both dynamic `[T]` and sized `[T; N]` arrays.
 import std.math as math
-import fault from std.option
-import Kind from std.reflect
+import std.option.{ fault }
+import std.reflect.{ Kind }
 
 // --- Array Constructors ---
 
@@ -31,7 +31,7 @@ pub fn full<T>(n: Int, value: T) -> [T] {
     return [value; n]
 }
 
-pub fn from_fn<T>(n: Int, f: (Int) -> T) -> [T] {
+pub fn from_fn<T>(n: Int, f: fn(Int) -> T) -> [T] {
     if n < 0 { @fault("from_fn: negative length ${n}") }
     if n == 0 { return [] }
     var out = [f(0); n]
@@ -61,16 +61,32 @@ pub fn range(start: Int, stop: Int, step: Int = 1) -> [Int] {
 pub fn arange(start: Float, stop: Float, step: Float = 1.0) -> [Float] {
     if step == 0.0 { @fault("arange: step cannot be zero") }
     if (step > 0.0 && start >= stop) || (step < 0.0 && start <= stop) { return [] }
-    var items: List<Float> = []
-    var i = 0
-    while true {
-        let v = start + (i as Float) * step
-        if step > 0.0 && v >= stop { break }
-        if step < 0.0 && v <= stop { break }
-        items.push(v)
+    let raw = math.ceil((stop - start) / step)
+    if !(raw > 0.0) { return [] }
+    var count = raw as Int
+    if step > 0.0 {
+        while count > 0 && start + ((count - 1) as Float) * step >= stop {
+            count -= 1
+        }
+        while start + (count as Float) * step < stop {
+            count += 1
+        }
+    } else {
+        while count > 0 && start + ((count - 1) as Float) * step <= stop {
+            count -= 1
+        }
+        while start + (count as Float) * step > stop {
+            count += 1
+        }
+    }
+    if count <= 0 { return [] }
+    var out = [start; count]
+    var i = 1
+    while i < count {
+        @__array_set(out, i, start + (i as Float) * step)
         i += 1
     }
-    return items.to_array()
+    return out
 }
 
 pub fn linspace(start: Float, stop: Float, num: Int) -> [Float] {
@@ -107,12 +123,12 @@ pub fn all<A>(mask: A) -> Bool { return @__mask_all(mask) }
 pub fn any<A>(mask: A) -> Bool { return @__mask_any(mask) }
 pub fn none<A>(mask: A) -> Bool { return @__mask_none(mask) }
 
-pub fn all_by<A, E>(xs: A, pred: (E) -> Bool) -> Bool { return @__array_all_by(xs, pred) }
-pub fn any_by<A, E>(xs: A, pred: (E) -> Bool) -> Bool { return @__array_any_by(xs, pred) }
-pub fn none_by<A, E>(xs: A, pred: (E) -> Bool) -> Bool { return @__array_none_by(xs, pred) }
+pub fn all_by<A, E>(xs: A, pred: fn(E) -> Bool) -> Bool { return @__array_all_by(xs, pred) }
+pub fn any_by<A, E>(xs: A, pred: fn(E) -> Bool) -> Bool { return @__array_any_by(xs, pred) }
+pub fn none_by<A, E>(xs: A, pred: fn(E) -> Bool) -> Bool { return @__array_none_by(xs, pred) }
 
 pub fn count<A, E>(xs: A, value: E) -> Int { return @__array_count(xs, value) }
-pub fn count_by<A, E>(xs: A, pred: (E) -> Bool) -> Int { return @__array_count_by(xs, pred) }
+pub fn count_by<A, E>(xs: A, pred: fn(E) -> Bool) -> Int { return @__array_count_by(xs, pred) }
 
 pub fn sum<A, E>(xs: A) -> E { return @__array_sum(xs) }
 pub fn product<A, E>(xs: A) -> E { return @__array_product(xs) }
@@ -126,27 +142,27 @@ pub fn norm_sq<A, E>(xs: A) -> E { return @__array_norm_sq(xs) }
 
 // --- Category B: Folds & Scans ---
 
-pub fn fold<A, E, Acc>(xs: A, init: Acc, f: (Acc, E) -> Acc) -> Acc { return @__array_fold(xs, init, f) }
-pub fn reduce<A, E>(xs: A, f: (E, E) -> E) -> E? { return @__array_reduce(xs, f) }
-pub fn scan<A, E, U, Out>(xs: A, init: U, f: (U, E) -> U) -> Out { return @__array_scan(xs, init, f) }
+pub fn fold<A, E, Acc>(xs: A, init: Acc, f: fn(Acc, E) -> Acc) -> Acc { return @__array_fold(xs, init, f) }
+pub fn reduce<A, E>(xs: A, f: fn(E, E) -> E) -> E? { return @__array_reduce(xs, f) }
+pub fn scan<A, E, U, Out>(xs: A, init: U, f: fn(U, E) -> U) -> Out { return @__array_scan(xs, init, f) }
 
 // --- Category C: Searches & Selections ---
 
-pub fn find<A, E>(xs: A, pred: (E) -> Bool) -> E? { return @__array_find(xs, pred) }
-pub fn find_index<A, E>(xs: A, pred: (E) -> Bool) -> Int? { return @__array_find_index(xs, pred) }
+pub fn find<A, E>(xs: A, pred: fn(E) -> Bool) -> E? { return @__array_find(xs, pred) }
+pub fn find_index<A, E>(xs: A, pred: fn(E) -> Bool) -> Int? { return @__array_find_index(xs, pred) }
 pub fn index_of<A, E>(xs: A, value: E) -> Int? { return @__array_index_of(xs, value) }
 pub fn select<M, A>(mask: M, on_true: A, on_false: A) -> A { return @__array_select(mask, on_true, on_false) }
 
 // --- Category D: Shape-Preserving Transforms ---
 
-pub fn map<A, E, U, Out>(xs: A, f: (E) -> U) -> Out { return @__array_map(xs, f) }
-pub fn zip_with<A, E1, B, E2, U, Out>(a: A, b: B, f: (E1, E2) -> U) -> Out { return @__array_zip_with(a, b, f) }
+pub fn map<A, E, U, Out>(xs: A, f: fn(E) -> U) -> Out { return @__array_map(xs, f) }
+pub fn zip_with<A, E1, B, E2, U, Out>(a: A, b: B, f: fn(E1, E2) -> U) -> Out { return @__array_zip_with(a, b, f) }
 pub fn reverse<A>(xs: A) -> A { return @__array_reverse(xs) }
 pub fn clamp<A, E>(xs: A, lo: E, hi: E) -> A { return @__array_clamp(xs, lo, hi) }
 
 // --- Category E: Dynamic Operations ---
 
-pub fn filter<A, E>(xs: A, pred: (E) -> Bool) -> [E] { return @__array_filter(xs, pred) }
+pub fn filter<A, E>(xs: A, pred: fn(E) -> Bool) -> [E] { return @__array_filter(xs, pred) }
 pub fn zip<A, E1, B, E2, Out>(a: A, b: B) -> Out { return @__array_zip(a, b) }
 pub fn enumerate<A, E, Out>(xs: A) -> Out { return @__array_enumerate(xs) }
 pub fn concat<A, B, E>(a: A, b: B) -> [E] { return @__array_concat(a, b) }
@@ -154,7 +170,7 @@ pub fn take<A, E>(xs: A, n: Int) -> [E] { return @__array_take(xs, n) }
 pub fn drop<A, E>(xs: A, n: Int) -> [E] { return @__array_drop(xs, n) }
 pub fn flatten<A, E>(xss: A) -> [E] { return @__array_flatten(xss) }
 pub fn sort<A>(xs: A) -> A { return @__array_sort(xs) }
-pub fn sort_by<A, E>(xs: A, cmp: (E, E) -> Int) -> A { return @__array_sort_by(xs, cmp) }
+pub fn sort_by<A, E>(xs: A, cmp: fn(E, E) -> Int) -> A { return @__array_sort_by(xs, cmp) }
 
 // --- Methods on Dynamic Arrays `[T]` ---
 
@@ -248,24 +264,24 @@ extend<T> [T] {
         }
     }
 
-    pub fn fold<Acc>(self, init: Acc, f: (Acc, T) -> Acc) -> Acc { return @__array_fold(self, init, f) }
-    pub fn reduce(self, f: (T, T) -> T) -> T? { return @__array_reduce(self, f) }
-    pub fn scan<U>(self, init: U, f: (U, T) -> U) -> [U] { return @__array_scan(self, init, f) }
-    pub fn find(self, pred: (T) -> Bool) -> T? { return @__array_find(self, pred) }
-    pub fn find_index(self, pred: (T) -> Bool) -> Int? { return @__array_find_index(self, pred) }
+    pub fn fold<Acc>(self, init: Acc, f: fn(Acc, T) -> Acc) -> Acc { return @__array_fold(self, init, f) }
+    pub fn reduce(self, f: fn(T, T) -> T) -> T? { return @__array_reduce(self, f) }
+    pub fn scan<U>(self, init: U, f: fn(U, T) -> U) -> [U] { return @__array_scan(self, init, f) }
+    pub fn find(self, pred: fn(T) -> Bool) -> T? { return @__array_find(self, pred) }
+    pub fn find_index(self, pred: fn(T) -> Bool) -> Int? { return @__array_find_index(self, pred) }
     pub fn index_of(self, value: T) -> Int? { return @__array_index_of(self, value) }
     pub fn count(self, value: T) -> Int { return @__array_count(self, value) }
-    pub fn count_by(self, pred: (T) -> Bool) -> Int { return @__array_count_by(self, pred) }
-    pub fn all_by(self, pred: (T) -> Bool) -> Bool { return @__array_all_by(self, pred) }
-    pub fn any_by(self, pred: (T) -> Bool) -> Bool { return @__array_any_by(self, pred) }
-    pub fn none_by(self, pred: (T) -> Bool) -> Bool { return @__array_none_by(self, pred) }
-    pub fn map<U>(self, f: (T) -> U) -> [U] { return @__array_map(self, f) }
+    pub fn count_by(self, pred: fn(T) -> Bool) -> Int { return @__array_count_by(self, pred) }
+    pub fn all_by(self, pred: fn(T) -> Bool) -> Bool { return @__array_all_by(self, pred) }
+    pub fn any_by(self, pred: fn(T) -> Bool) -> Bool { return @__array_any_by(self, pred) }
+    pub fn none_by(self, pred: fn(T) -> Bool) -> Bool { return @__array_none_by(self, pred) }
+    pub fn map<U>(self, f: fn(T) -> U) -> [U] { return @__array_map(self, f) }
     pub fn zip<U>(self, other: [U]) -> [(T, U)] { return @__array_zip(self, other) }
-    pub fn zip_with<U, R>(self, other: [U], f: (T, U) -> R) -> [R] { return @__array_zip_with(self, other, f) }
+    pub fn zip_with<U, R>(self, other: [U], f: fn(T, U) -> R) -> [R] { return @__array_zip_with(self, other, f) }
     pub fn enumerate(self) -> [(Int, T)] { return @__array_enumerate(self) }
     pub fn reverse(self) -> [T] { return @__array_reverse(self) }
-    pub fn sort_by(self, cmp: (T, T) -> Int) -> [T] { return @__array_sort_by(self, cmp) }
-    pub fn filter(self, pred: (T) -> Bool) -> [T] { return @__array_filter(self, pred) }
+    pub fn sort_by(self, cmp: fn(T, T) -> Int) -> [T] { return @__array_sort_by(self, cmp) }
+    pub fn filter(self, pred: fn(T) -> Bool) -> [T] { return @__array_filter(self, pred) }
     pub fn concat(self, other: [T]) -> [T] { return @__array_concat(self, other) }
     pub fn take(self, n: Int) -> [T] { return @__array_take(self, n) }
     pub fn drop(self, n: Int) -> [T] { return @__array_drop(self, n) }
@@ -424,24 +440,24 @@ extend<T, const N: Int> [T; N] {
         }
     }
 
-    pub fn fold<Acc>(self, init: Acc, f: (Acc, T) -> Acc) -> Acc { return @__array_fold(self, init, f) }
-    pub fn reduce(self, f: (T, T) -> T) -> T? { return @__array_reduce(self, f) }
-    pub fn scan<U>(self, init: U, f: (U, T) -> U) -> [U; N] { return @__array_scan(self, init, f) }
-    pub fn find(self, pred: (T) -> Bool) -> T? { return @__array_find(self, pred) }
-    pub fn find_index(self, pred: (T) -> Bool) -> Int? { return @__array_find_index(self, pred) }
+    pub fn fold<Acc>(self, init: Acc, f: fn(Acc, T) -> Acc) -> Acc { return @__array_fold(self, init, f) }
+    pub fn reduce(self, f: fn(T, T) -> T) -> T? { return @__array_reduce(self, f) }
+    pub fn scan<U>(self, init: U, f: fn(U, T) -> U) -> [U; N] { return @__array_scan(self, init, f) }
+    pub fn find(self, pred: fn(T) -> Bool) -> T? { return @__array_find(self, pred) }
+    pub fn find_index(self, pred: fn(T) -> Bool) -> Int? { return @__array_find_index(self, pred) }
     pub fn index_of(self, value: T) -> Int? { return @__array_index_of(self, value) }
     pub fn count(self, value: T) -> Int { return @__array_count(self, value) }
-    pub fn count_by(self, pred: (T) -> Bool) -> Int { return @__array_count_by(self, pred) }
-    pub fn all_by(self, pred: (T) -> Bool) -> Bool { return @__array_all_by(self, pred) }
-    pub fn any_by(self, pred: (T) -> Bool) -> Bool { return @__array_any_by(self, pred) }
-    pub fn none_by(self, pred: (T) -> Bool) -> Bool { return @__array_none_by(self, pred) }
-    pub fn map<U>(self, f: (T) -> U) -> [U; N] { return @__array_map(self, f) }
+    pub fn count_by(self, pred: fn(T) -> Bool) -> Int { return @__array_count_by(self, pred) }
+    pub fn all_by(self, pred: fn(T) -> Bool) -> Bool { return @__array_all_by(self, pred) }
+    pub fn any_by(self, pred: fn(T) -> Bool) -> Bool { return @__array_any_by(self, pred) }
+    pub fn none_by(self, pred: fn(T) -> Bool) -> Bool { return @__array_none_by(self, pred) }
+    pub fn map<U>(self, f: fn(T) -> U) -> [U; N] { return @__array_map(self, f) }
     pub fn zip<U>(self, other: [U; N]) -> [(T, U); N] { return @__array_zip(self, other) }
-    pub fn zip_with<U, R>(self, other: [U; N], f: (T, U) -> R) -> [R; N] { return @__array_zip_with(self, other, f) }
+    pub fn zip_with<U, R>(self, other: [U; N], f: fn(T, U) -> R) -> [R; N] { return @__array_zip_with(self, other, f) }
     pub fn enumerate(self) -> [(Int, T); N] { return @__array_enumerate(self) }
     pub fn reverse(self) -> [T; N] { return @__array_reverse(self) }
-    pub fn sort_by(self, cmp: (T, T) -> Int) -> [T; N] { return @__array_sort_by(self, cmp) }
-    pub fn filter(self, pred: (T) -> Bool) -> [T] { return @__array_filter(self, pred) }
+    pub fn sort_by(self, cmp: fn(T, T) -> Int) -> [T; N] { return @__array_sort_by(self, cmp) }
+    pub fn filter(self, pred: fn(T) -> Bool) -> [T] { return @__array_filter(self, pred) }
     pub fn take(self, n: Int) -> [T] { return @__array_take(self, n) }
     pub fn drop(self, n: Int) -> [T] { return @__array_drop(self, n) }
 }

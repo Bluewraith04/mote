@@ -145,10 +145,114 @@ fn unpack_within(bytes: &[u8], dest: &Path, max_entries: usize, max_bytes: u64) 
     Ok(())
 }
 
+/// Unpacks the `.tar.gz` into `dest` by the rules of [`unpack`].
+pub fn unpack_tar_gz(bytes: &[u8], dest: &Path) -> Result<(), String> {
+    unpack_tar_gz_within(bytes, dest, MAX_ENTRIES, MAX_BYTES)
+}
+
+fn unpack_tar_gz_within(bytes: &[u8], dest: &Path, max_entries: usize, max_bytes: u64) -> Result<(), String> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    let mut entries: Vec<(Vec<String>, bool, Vec<u8>)> = Vec::new();
+    let mut left = max_bytes;
+    for entry in archive.entries().map_err(|error| format!("not a .tar.gz file: {error}"))? {
+        let mut entry = entry.map_err(|error| format!("not a .tar.gz file: {error}"))?;
+        let name = String::from_utf8(entry.path_bytes().into_owned()).map_err(|_| "a name in the archive is not UTF-8".to_string())?;
+        let kind = entry.header().entry_type();
+        if kind.is_pax_global_extensions() || kind.is_pax_local_extensions() || kind.is_gnu_longname() {
+            continue;
+        }
+        if !(kind.is_file() || kind.is_dir()) {
+            return Err(format!("`{name}` is not a file or a directory"));
+        }
+        if entries.len() == max_entries {
+            return Err(format!("more than {max_entries} files"));
+        }
+        let parts: Vec<String> = parts_of(&name)?.into_iter().map(str::to_string).collect();
+        let mut data = Vec::new();
+        let read = (&mut entry).take(left + 1).read_to_end(&mut data).map_err(|error| format!("cannot unpack `{name}`: {error}"))? as u64;
+        if read > left {
+            return Err(format!("more than {max_bytes} bytes unpacked"));
+        }
+        left -= read;
+        entries.push((parts, kind.is_dir(), data));
+    }
+    let strip = usize::from(!entries.is_empty() && entries.iter().all(|(parts, dir, _)| parts.len() > 1 || *dir) && entries.iter().all(|(parts, _, _)| parts.first() == entries[0].0.first()));
+    fs::create_dir_all(dest).map_err(|error| format!("cannot make {}: {error}", shown(dest)))?;
+    for (parts, dir, data) in &entries {
+        let Some(below) = parts.get(strip..).filter(|below| !below.is_empty()) else { continue };
+        let path = below.iter().fold(dest.to_path_buf(), |path, part| path.join(part));
+        if *dir {
+            fs::create_dir_all(&path).map_err(|error| format!("cannot make {}: {error}", shown(&path)))?;
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("cannot make {}: {error}", shown(parent)))?;
+        }
+        fs::File::create_new(&path).and_then(|mut out| out.write_all(data)).map_err(|error| format!("cannot write {}: {error}", below.join("/")))?;
+    }
+    if !dest.join("mote.toml").is_file() {
+        return Err("no mote.toml at the top of the archive".to_string());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::Scratch;
+
+    fn tar_gz_of(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        for (name, text) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(text.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, text.as_bytes()).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn archive_unpacks_a_tar_gz_with_or_without_a_top_folder() {
+        let scratch = Scratch::new();
+        unpack_tar_gz(&tar_gz_of(&[("pane-1.2.3/mote.toml", MANIFEST), ("pane-1.2.3/src/lib.mote", "x")]), &scratch.path("a")).unwrap();
+        assert_eq!(names_in(&scratch.path("a")), ["mote.toml", "src/lib.mote"]);
+        unpack_tar_gz(&tar_gz_of(&[("mote.toml", MANIFEST), ("lib/x/libpane.a", "a")]), &scratch.path("b")).unwrap();
+        assert_eq!(names_in(&scratch.path("b")), ["lib/x/libpane.a", "mote.toml"]);
+    }
+
+    #[test]
+    fn archive_a_bad_tar_gz_is_an_error() {
+        let scratch = Scratch::new();
+        assert_eq!(unpack_tar_gz(&tar_gz_of(&[("src/lib.mote", "x")]), &scratch.path("a")).unwrap_err(), "no mote.toml at the top of the archive");
+        assert!(unpack_tar_gz(b"not gzip", &scratch.path("b")).unwrap_err().starts_with("not a .tar.gz file"));
+        let big = tar_gz_of(&[("mote.toml", MANIFEST), ("a", "1"), ("b", "2")]);
+        assert_eq!(unpack_tar_gz_within(&big, &scratch.path("c"), 2, 1000).unwrap_err(), "more than 2 files");
+        assert_eq!(unpack_tar_gz_within(&big, &scratch.path("d"), 10, 10).unwrap_err(), "more than 10 bytes unpacked");
+    }
+
+    #[test]
+    fn archive_a_tar_gz_path_that_leaves_the_package_or_a_link_is_an_error() {
+        let scratch = Scratch::new();
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        header.set_cksum();
+        builder.append_link(&mut header, "link", "/etc/passwd").unwrap();
+        let linked = builder.into_inner().unwrap().finish().unwrap();
+        assert_eq!(unpack_tar_gz(&linked, &scratch.path("a")).unwrap_err(), "`link` is not a file or a directory");
+        let mut raw = tar::Header::new_old();
+        raw.as_old_mut().name[..9].copy_from_slice(b"../escape");
+        raw.set_size(1);
+        raw.set_cksum();
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        builder.append(&raw, &b"x"[..]).unwrap();
+        let escaping = builder.into_inner().unwrap().finish().unwrap();
+        assert_eq!(unpack_tar_gz(&escaping, &scratch.path("b")).unwrap_err(), "`../escape` is outside the package");
+        assert!(!scratch.path("escape").exists());
+    }
 
     fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));

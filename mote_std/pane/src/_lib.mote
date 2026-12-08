@@ -3,6 +3,9 @@
 extern "pane" {
     pub fn pane_layout(ops: [Int], strings: [UInt8], width: Int, height: Int, commands: [Int], texts: [UInt8], boxes: [Int], info: [Int]) -> Int
     pub fn pane_open(width: Int, height: Int, title: String, events: PortEnd, error: [UInt8]) -> Int
+    pub fn pane_open_raw(width: Int, height: Int, title: String, events: PortEnd, error: [UInt8]) -> Int
+    pub fn pane_native_handle(handle: Int, out: [Int]) -> Int
+    pub fn pane_set_relative_mouse(handle: Int, on: Int) -> Int
     pub fn pane_present(handle: Int, commands: [Int], texts: [UInt8], count: Int) -> Int
     pub fn pane_close(handle: Int)
     pub fn pane_headless(events: PortEnd) -> Int
@@ -17,4 +20,4 @@ extern "pane" {
 
 pub let OP_WIDTH = 24
 pub let CMD_WIDTH = 12
-pub let BOX_WIDTH = 6
+pub let BOX_WIDTH = 7

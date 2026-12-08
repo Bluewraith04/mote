@@ -266,6 +266,10 @@
         "named": true
       },
       {
+        "type": "dyn_type",
+        "named": true
+      },
+      {
         "type": "function_type",
         "named": true
       },
@@ -328,6 +332,10 @@
         },
         {
           "type": "builtin_type",
+          "named": true
+        },
+        {
+          "type": "dyn_type",
           "named": true
         },
         {
@@ -1143,6 +1151,25 @@
     }
   },
   {
+    "type": "dyn_type",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "path",
+          "named": true
+        },
+        {
+          "type": "type_arguments",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "enum_item",
     "named": true,
     "fields": {
@@ -1529,10 +1556,21 @@
   {
     "type": "function_type",
     "named": true,
-    "fields": {},
+    "fields": {
+      "abi": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "string_literal",
+            "named": true
+          }
+        ]
+      }
+    },
     "children": {
       "multiple": true,
-      "required": true,
+      "required": false,
       "types": [
         {
           "type": "_type",
@@ -2021,6 +2059,10 @@
           "named": true
         },
         {
+          "type": "dyn_type",
+          "named": true
+        },
+        {
           "type": "function_type",
           "named": true
         },
@@ -2170,6 +2212,10 @@
         },
         {
           "type": "builtin_type",
+          "named": true
+        },
+        {
+          "type": "dyn_type",
           "named": true
         },
         {
@@ -2417,6 +2463,10 @@
         },
         {
           "type": "builtin_type",
+          "named": true
+        },
+        {
+          "type": "dyn_type",
           "named": true
         },
         {
@@ -3132,6 +3182,10 @@
           "named": true
         },
         {
+          "type": "dyn_type",
+          "named": true
+        },
+        {
           "type": "function_type",
           "named": true
         },
@@ -3532,6 +3586,10 @@
     "type": "doc_comment",
     "named": true,
     "extra": true
+  },
+  {
+    "type": "dyn",
+    "named": false
   },
   {
     "type": "else",

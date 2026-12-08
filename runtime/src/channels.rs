@@ -5,11 +5,12 @@ use std::sync::{Arc, MutexGuard};
 
 use mote_abi::{align_up, HandleKind, Kind, PairPayload, TaskContext, TypeId, TypeTable, BOX_VALUE_OFFSET, ELEMENTS_OFFSET, TASK_CANCELLED};
 use mote_heap::{Full, Object};
-use mote_scheduler::{self as scheduler, TaskHandle, Wake};
+use mote_scheduler::Wake;
 
 use crate::collect::Top;
 use crate::ports::PortShared;
 use crate::state::Runtime;
+use crate::waiter::{ThreadPark, Waiter};
 
 /// The words of a channel handle.
 const SENDERS: u32 = 8;
@@ -30,9 +31,6 @@ const DEPTH: usize = 8;
 /// Nanoseconds in a millisecond, the unit of the program's timeouts.
 pub(crate) const NANOS: u64 = 1_000_000;
 
-/// The owner of the ends the program's first task makes.
-const MAIN: usize = usize::MAX;
-
 /// Why a channel call stopped the program.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -46,15 +44,15 @@ impl From<Full> for Failure {
     }
 }
 
-/// The tasks that wait on one channel.
+/// The mutators that wait on one channel.
 #[derive(Default)]
 struct Waits {
-    /// The tasks that wait to take a message, oldest first; the first one takes the next.
+    /// The mutators that wait to take a message, oldest first; the first one takes the next.
     receivers: VecDeque<u64>,
-    /// The tasks that wait to put a message, oldest first.
+    /// The mutators that wait to put a message, oldest first.
     writers: VecDeque<u64>,
-    /// Every task that sleeps until something changes.
-    parked: Vec<TaskHandle>,
+    /// Every mutator that sleeps until something changes.
+    parked: Vec<Waiter>,
     /// Messages put and taken since the channel began.
     pushed: u64,
     popped: u64,
@@ -62,16 +60,16 @@ struct Waits {
     port: Option<Arc<PortShared>>,
 }
 
-/// The waits on every channel and the `Sender` ends each task owns.
+/// The waits on every channel and the `Sender` ends each mutator owns.
 #[derive(Default)]
 pub(crate) struct Channels {
     waits: Vec<Waits>,
     /// The places of the waits whose channel died.
     free: Vec<usize>,
-    /// The task that owns an end, by the end's address; an end in a message has none.
-    owners: HashMap<usize, usize>,
-    /// The open ends each task owns, which stay alive until it ends and are closed then.
-    ends: HashMap<usize, HashSet<usize>>,
+    /// The mutator that owns an end, by the end's address; an end in a message has none.
+    owners: HashMap<usize, u64>,
+    /// The open ends each mutator owns, which stay alive until it ends and are closed then.
+    ends: HashMap<u64, HashSet<usize>>,
 }
 
 impl Channels {
@@ -93,8 +91,8 @@ impl Channels {
         self.ends.values().flatten().copied().collect()
     }
 
-    /// Gives the ends to the task, taking them from the task that owned them.
-    fn adopt(&mut self, task: usize, found: Vec<usize>) {
+    /// Gives the ends to the mutator, taking them from the mutator that owned them.
+    fn adopt(&mut self, task: u64, found: Vec<usize>) {
         for end in found {
             self.release(end);
             self.owners.insert(end, task);
@@ -168,6 +166,18 @@ fn ends_in(table: &TypeTable, ty: TypeId, at: usize, depth: usize, out: &mut Vec
                 }
             }
         }
+        Kind::TraitObj => {
+            let vtable = read(at);
+            if vtable != 0 {
+                let header = read(vtable) as u64;
+                let held = TypeId::from_raw(header as u32);
+                if (header >> 32) != 0 || table.pair_payload(held) == PairPayload::Boxed {
+                    in_object(table, held, read(at + 8) + BOX_VALUE_OFFSET as usize, depth + 1, out);
+                } else {
+                    ends_in(table, held, at + 8, depth + 1, out);
+                }
+            }
+        }
         Kind::FixedArray(element, count) => {
             let layout = table.layout(*element);
             let stride = align_up(layout.size, layout.align) as usize;
@@ -218,9 +228,9 @@ impl Runtime {
         self.channels.lock().expect("the channels")
     }
 
-    /// The task whose ends a call makes: the number of the program's task on the context, or the first task.
-    fn owner(&self, context: *mut TaskContext) -> usize {
-        self.spawned(context).unwrap_or(MAIN)
+    /// The mutator whose ends a call makes.
+    fn owner(&self, context: *mut TaskContext) -> u64 {
+        self.mutator_id(context)
     }
 
     /// The element type, its size and its stride, and the buffer of a channel.
@@ -233,9 +243,9 @@ impl Runtime {
         (*element, layout.size as usize, align_up(layout.size, layout.align) as usize, buffer)
     }
 
-    /// The number the queues know the calling task by; a thread that is not a task of the scheduler has none and never waits.
-    pub(crate) fn waiter() -> u64 {
-        if scheduler::in_a_task() { scheduler::current().id() } else { u64::MAX }
+    /// The number the queues know the calling mutator by.
+    pub(crate) fn waiter_id(&self, context: *const TaskContext) -> u64 {
+        self.mutator_id(context)
     }
 
     /// The address of a message place of the buffer.
@@ -272,27 +282,27 @@ impl Runtime {
         Ok(end)
     }
 
-    /// Wakes every task that sleeps on the channel.
-    fn wake(waits: &mut Waits) -> Vec<TaskHandle> {
+    /// Wakes every mutator that sleeps on the channel.
+    fn wake(waits: &mut Waits) -> Vec<Waiter> {
         std::mem::take(&mut waits.parked)
     }
 
-    fn unpark(woken: Vec<TaskHandle>) {
-        woken.iter().for_each(TaskHandle::unpark);
+    fn unpark(woken: Vec<Waiter>) {
+        Waiter::wake_all(woken);
     }
 
     /// Sleeps until something changes on the channel; a cancelled task leaves the queues with `cleanup` and ends.
-    fn sleep(&self, context: &mut TaskContext, top: Top, number: usize, cleanup: impl FnOnce(&mut Waits)) {
-        self.sleep_until(context, top, number, None, cleanup);
+    fn sleep(&self, context: &mut TaskContext, top: Top, park: Option<Arc<ThreadPark>>, number: usize, cleanup: impl FnOnce(&mut Waits)) {
+        self.sleep_until(context, top, park, number, None, cleanup);
     }
 
-    /// Like `sleep`, for at most until the scheduler's clock reaches the deadline in nanoseconds.
-    fn sleep_until(&self, context: &mut TaskContext, top: Top, number: usize, deadline: Option<u64>, cleanup: impl FnOnce(&mut Waits)) {
-        let park = || match deadline {
-            Some(at) => scheduler::park_timeout(at.saturating_sub(scheduler::now()), "a channel"),
-            None => scheduler::park_on("a channel"),
+    /// Like `sleep`, for at most until the clock reaches the deadline in nanoseconds.
+    fn sleep_until(&self, context: &mut TaskContext, top: Top, park: Option<Arc<ThreadPark>>, number: usize, deadline: Option<u64>, cleanup: impl FnOnce(&mut Waits)) {
+        let wake = match deadline {
+            Some(at) => self.park_waiter_timeout(context, top, park, at.saturating_sub(self.now_ns()), "a channel"),
+            None => self.park_waiter(context, top, park, "a channel"),
         };
-        if self.blocked(context, top, park) == Wake::Cancelled {
+        if wake == Wake::Cancelled {
             let woken = {
                 let mut channels = self.channels();
                 let waits = &mut channels.waits[number];
@@ -321,7 +331,7 @@ impl Runtime {
     }
 
     /// Takes the oldest message to `dest`; there is one.
-    fn take(&self, channels: &mut Channels, channel: Object, dest: usize, owner: usize) {
+    fn take(&self, channels: &mut Channels, channel: Object, dest: usize, owner: u64) {
         let (element, size, stride, buffer) = self.buffer(channel);
         let (head, length) = (channel.word(HEAD), channel.word(LENGTH));
         let place = Self::place(buffer, stride, head);
@@ -342,7 +352,7 @@ impl Runtime {
     pub fn channel_send(&self, context: &mut TaskContext, top: Top, tx: Object, source: usize, wait: bool) -> Result<bool, Failure> {
         let channel = channel_of(tx);
         let number = channel.word(NUMBER) as usize;
-        let me = Self::waiter();
+        let me = self.waiter_id(context);
         let capacity = channel.word(CAPACITY);
         let mut channels = self.channels();
         let (open, taking) = (tx.word(OPEN) != 0, channel.word(RECEIVERS) != 0);
@@ -369,9 +379,10 @@ impl Runtime {
         let waits = &mut channels.waits[number];
         if !(room && first_in(&waits.writers, me)) {
             join(&mut waits.writers, me);
-            waits.parked.push(scheduler::current());
+            let (waiter, park, _) = self.prepare_wait(context);
+            waits.parked.push(waiter);
             drop(channels);
-            self.sleep(context, top, number, |waits| leave(&mut waits.writers, me));
+            self.sleep(context, top, park, number, |waits| leave(&mut waits.writers, me));
             return Ok(false);
         }
         self.put(&mut channels, channel, source);
@@ -397,9 +408,10 @@ impl Runtime {
                 Self::unpark(woken);
                 return Ok(true);
             }
-            waits.parked.push(scheduler::current());
+            let (waiter, park, _) = self.prepare_wait(context);
+            waits.parked.push(waiter);
             drop(channels);
-            self.sleep(context, top, number, |waits| {
+            self.sleep(context, top, park, number, |waits| {
                 leave(&mut waits.writers, me);
                 if waits.popped <= ticket {
                     // The message was never taken: it goes with its sender.
@@ -420,9 +432,9 @@ impl Runtime {
         self.recv_until(context, top, rx, dest, wait, None)
     }
 
-    /// Like a waiting `channel_recv` that gives up with 0 after `ms` milliseconds of the scheduler's clock.
+    /// Like a waiting `channel_recv` that gives up with 0 after `ms` milliseconds of the clock.
     pub fn channel_recv_timeout(&self, context: &mut TaskContext, top: Top, rx: Object, dest: usize, ms: i64) -> u64 {
-        let deadline = scheduler::now().saturating_add((ms.max(0) as u64).saturating_mul(NANOS));
+        let deadline = self.now_ns().saturating_add((ms.max(0) as u64).saturating_mul(NANOS));
         loop {
             match self.recv_until(context, top, rx, dest, true, Some(deadline)) {
                 2 => {}
@@ -434,7 +446,7 @@ impl Runtime {
     fn recv_until(&self, context: &mut TaskContext, top: Top, rx: Object, dest: usize, wait: bool, deadline: Option<u64>) -> u64 {
         let channel = channel_of(rx);
         let number = channel.word(NUMBER) as usize;
-        let me = Self::waiter();
+        let me = self.waiter_id(context);
         let owner = self.owner(context);
         let mut channels = self.channels();
         if let Some(port) = channels.waits[number].port.clone() {
@@ -453,15 +465,16 @@ impl Runtime {
             Self::unpark(woken);
             return 1;
         }
-        if !wait || (length == 0 && closed(channel)) || deadline.is_some_and(|at| scheduler::now() >= at) {
+        if !wait || (length == 0 && closed(channel)) || deadline.is_some_and(|at| self.now_ns() >= at) {
             leave(&mut channels.waits[number].receivers, me);
             return 0;
         }
         let waits = &mut channels.waits[number];
         join(&mut waits.receivers, me);
-        waits.parked.push(scheduler::current());
+        let (waiter, park, _) = self.prepare_wait(context);
+        waits.parked.push(waiter);
         drop(channels);
-        self.sleep_until(context, top, number, deadline, |waits| leave(&mut waits.receivers, me));
+        self.sleep_until(context, top, park, number, deadline, |waits| leave(&mut waits.receivers, me));
         2
     }
 
@@ -546,8 +559,8 @@ impl Runtime {
         }
     }
 
-    /// Makes the running task the owner of the `Sender` ends its closure holds.
-    pub(crate) fn own_captured(&self, task: usize, closure: usize) {
+    /// Makes the running mutator the owner of the `Sender` ends its closure holds.
+    pub(crate) fn own_captured(&self, task: u64, closure: usize) {
         let mut found = Vec::new();
         if let Some(object) = Object::from_address(closure) {
             in_object(self.heap().table(), object.header().type_id(), closure, 0, &mut found);
@@ -557,8 +570,8 @@ impl Runtime {
         }
     }
 
-    /// Closes the ends the task owns, as it ends.
-    pub(crate) fn close_ends(&self, task: usize) {
+    /// Closes the ends the mutator owns, as it ends.
+    pub(crate) fn close_ends(&self, task: u64) {
         let woken = {
             let mut channels = self.channels();
             let ends = channels.ends.remove(&task).unwrap_or_default();
@@ -587,6 +600,7 @@ mod tests {
     use mote_abi::{FaultTable, Scalar, CLOSURE_CAPTURES_OFFSET, TASK_CANCELLED, TASK_DONE};
     use mote_heap::Config as HeapConfig;
 
+    use mote_scheduler as scheduler;
     use super::*;
 
     const TOP: Top = Top { fp: 0, pc: 0 };
@@ -620,10 +634,10 @@ mod tests {
         Runtime::new(ty.table.clone(), FaultTable::new(), HeapConfig::default())
     }
 
-    /// Runs `f` as the main task of a seeded scheduler, as a mutator of the runtime.
+    /// Runs `f` as the main task of a single-worker scheduler, as a mutator of the runtime.
     fn run<R: Send + 'static>(runtime: &Arc<Runtime>, f: impl FnOnce(&Runtime, &mut TaskContext) -> R + Send + 'static) -> R {
         let runtime = runtime.clone();
-        scheduler::Scheduler::new(scheduler::Config::seeded(1)).expect("a scheduler").run(move || {
+        scheduler::Scheduler::new(scheduler::Config { workers: 1, slice: std::time::Duration::ZERO, cold_after: None, ..scheduler::Config::new() }).expect("a scheduler").run(move || {
             let me = scheduler::current();
             let context = me.context();
             // SAFETY: the context is this task's own block.
@@ -972,32 +986,34 @@ mod tests {
             // SAFETY: the context is the calling task's own and attached.
             let rt = unsafe { Runtime::of(context) };
             let tx = Object::from_address(SENDER.load(Ordering::SeqCst)).unwrap();
-            scheduler::sleep(300 * crate::channels::NANOS);
+            scheduler::sleep(60 * crate::channels::NANOS);
             // SAFETY: as above.
             send(rt, unsafe { &mut *context }, tx, 9);
         }
         let ty = types();
         let rt = runtime(&ty);
         let task = ty.task;
-        let got = run(&rt, move |rt, context| {
+        let (none, at, some, total) = run(&rt, move |rt, context| {
             let (_, tx, rx) = open(rt, context, &ty, 1);
             SENDER.store(tx.address(), Ordering::SeqCst);
             let start = scheduler::now();
-            let none = recv_for(rt, context, rx, 100);
+            let none = recv_for(rt, context, rx, 20);
             let at = (scheduler::now() - start) / NANOS;
             let handle = rt.spawn(context, task, late, 0, None).expect("room");
             let some = recv_for(rt, context, rx, 1000);
             rt.await_task(context, TOP, handle);
             (none, at, some, (scheduler::now() - start) / NANOS)
         });
-        assert_eq!(got, (None, 100, Some(9), 400));
+        assert_eq!((none, some), (None, Some(9)));
+        assert!(at >= 19, "at={at}");
+        assert!((79..500).contains(&total), "total={total}");
     }
 
     #[test]
     fn channels_a_timed_receive_with_no_time_takes_only_what_is_there_and_a_closed_channel_ends_it() {
         let ty = types();
         let rt = runtime(&ty);
-        let got = run(&rt, move |rt, context| {
+        let (empty, ready, closed, elapsed_ms) = run(&rt, move |rt, context| {
             let (_, tx, rx) = open(rt, context, &ty, 2);
             let empty = recv_for(rt, context, rx, 0);
             send(rt, context, tx, 4);
@@ -1005,9 +1021,10 @@ mod tests {
             rt.sender_close(tx);
             let start = scheduler::now();
             let closed = recv_for(rt, context, rx, 5000);
-            (empty, ready, closed, scheduler::now() - start)
+            (empty, ready, closed, (scheduler::now() - start) / NANOS)
         });
-        assert_eq!(got, (None, Some(4), None, 0));
+        assert_eq!((empty, ready, closed), (None, Some(4), None));
+        assert!(elapsed_ms < 50, "elapsed_ms={elapsed_ms}");
     }
 
     #[test]

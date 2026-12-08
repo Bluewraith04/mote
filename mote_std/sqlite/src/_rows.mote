@@ -9,10 +9,10 @@ import {
     sqlite_stmt_step
 } from ._lib
 
-pub fn failed(code: Int, error: [UInt8]) -> Error {
+pub fn failed(code: Int, error: [UInt8]) -> StdError {
     let size = if -code - 1 < error.len() { -code - 1 } else { error.len() }
     let message = String.from_bytes(error.slice(0, size))
-    return Error.new(ErrorKind.Other, "sqlite: " + (if message == null { "failed" } else { message }))
+    return StdError.new(ErrorKind.Other, "sqlite: " + (if message == null { "failed" } else { message }))
 }
 
 // An external list of the parameters.
@@ -165,10 +165,10 @@ pub class Row {
     }
 
     /// Decodes this row into a struct or class `T` by matching field names to column names.
-    pub fn decode<T>(self) -> Result<T, Error> {
+    pub fn decode<T>(self) -> Result<T, StdError> {
         const info = @type_info(T)
         comptime if info.kind != Kind.Struct && info.kind != Kind.Class {
-            return Err(Error.new(ErrorKind.InvalidData, "sqlite: ${info.name} is not a struct or class"))
+            return Err(StdError.new(ErrorKind.InvalidData, "sqlite: ${info.name} is not a struct or class"))
         } else {
             var out: T = @__default<T>()
             comptime for f in @fields(T) {
@@ -276,7 +276,7 @@ fn row_value(row: Row, name: String) -> Value? {
     return null
 }
 
-fn decode_cell<T>(val: Value?) -> Result<T, Error> {
+fn decode_cell<T>(val: Value?) -> Result<T, StdError> {
     const info = @type_info(T)
     comptime if info.kind == Kind.Optional {
         if val == null || val.is_null() {
@@ -288,73 +288,73 @@ fn decode_cell<T>(val: Value?) -> Result<T, Error> {
         return Ok(wrapped)
     } else {
         if val == null || val.is_null() {
-            return Err(Error.new(ErrorKind.InvalidData, "sqlite: missing or null value for ${info.name}"))
+            return Err(StdError.new(ErrorKind.InvalidData, "sqlite: missing or null value for ${info.name}"))
         }
         let cell = val
         comptime if info.kind == Kind.Int {
             let n = cell.as_int()
-            if n == null { return Err(Error.new(ErrorKind.InvalidData, "sqlite: expected integer")) }
+            if n == null { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: expected integer")) }
             comptime if info.name == "Int" || info.name == "Int64" { return Ok(n) }
             comptime if info.name == "Int8" {
-                if n < -128 || n > 127 { return Err(Error.new(ErrorKind.InvalidData, "sqlite: integer out of range for Int8")) }
+                if n < -128 || n > 127 { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: integer out of range for Int8")) }
                 return Ok(n as Int8)
             }
             comptime if info.name == "Int16" {
-                if n < -32768 || n > 32767 { return Err(Error.new(ErrorKind.InvalidData, "sqlite: integer out of range for Int16")) }
+                if n < -32768 || n > 32767 { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: integer out of range for Int16")) }
                 return Ok(n as Int16)
             }
             comptime if info.name == "Int32" {
-                if n < -2147483648 || n > 2147483647 { return Err(Error.new(ErrorKind.InvalidData, "sqlite: integer out of range for Int32")) }
+                if n < -2147483648 || n > 2147483647 { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: integer out of range for Int32")) }
                 return Ok(n as Int32)
             }
             comptime if info.name == "UInt8" {
-                if n < 0 || n > 255 { return Err(Error.new(ErrorKind.InvalidData, "sqlite: integer out of range for UInt8")) }
+                if n < 0 || n > 255 { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: integer out of range for UInt8")) }
                 return Ok(n as UInt8)
             }
             comptime if info.name == "UInt16" {
-                if n < 0 || n > 65535 { return Err(Error.new(ErrorKind.InvalidData, "sqlite: integer out of range for UInt16")) }
+                if n < 0 || n > 65535 { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: integer out of range for UInt16")) }
                 return Ok(n as UInt16)
             }
             comptime if info.name == "UInt32" {
-                if n < 0 || n > 4294967295 { return Err(Error.new(ErrorKind.InvalidData, "sqlite: integer out of range for UInt32")) }
+                if n < 0 || n > 4294967295 { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: integer out of range for UInt32")) }
                 return Ok(n as UInt32)
             }
             comptime if info.name == "UInt64" {
-                if n < 0 { return Err(Error.new(ErrorKind.InvalidData, "sqlite: integer out of range for UInt64")) }
+                if n < 0 { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: integer out of range for UInt64")) }
                 return Ok(n as UInt64)
             }
         } else comptime if info.kind == Kind.Float {
             let f = cell.as_float()
-            if f == null { return Err(Error.new(ErrorKind.InvalidData, "sqlite: expected float")) }
+            if f == null { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: expected float")) }
             comptime if info.name == "Float32" { return Ok(f as Float32) }
             return Ok(f)
         } else comptime if info.kind == Kind.String {
             let s = cell.as_text()
-            if s == null { return Err(Error.new(ErrorKind.InvalidData, "sqlite: expected text")) }
+            if s == null { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: expected text")) }
             return Ok(s)
         } else comptime if info.kind == Kind.Bool {
             let n = cell.as_int()
             if n != null { return Ok(n != 0) }
-            return Err(Error.new(ErrorKind.InvalidData, "sqlite: expected boolean"))
+            return Err(StdError.new(ErrorKind.InvalidData, "sqlite: expected boolean"))
         } else comptime if info.kind == Kind.Array {
             const elem_info = @type_info(@TypeArg(T, 0))
             comptime if elem_info.name == "UInt8" {
                 let b = cell.as_blob()
                 if b != null { return Ok(b) }
-                return Err(Error.new(ErrorKind.InvalidData, "sqlite: expected blob"))
+                return Err(StdError.new(ErrorKind.InvalidData, "sqlite: expected blob"))
             }
         } else comptime if info.kind == Kind.FixedArray {
             const elem_info = @type_info(@TypeArg(T, 0))
             comptime if elem_info.name == "UInt8" {
                 let b = cell.as_blob()
-                if b == null { return Err(Error.new(ErrorKind.InvalidData, "sqlite: expected blob")) }
+                if b == null { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: expected blob")) }
                 const wanted = @array_len(T)
-                if b.len() != wanted { return Err(Error.new(ErrorKind.InvalidData, "sqlite: expected ${wanted}-byte blob, got ${b.len()}")) }
+                if b.len() != wanted { return Err(StdError.new(ErrorKind.InvalidData, "sqlite: expected ${wanted}-byte blob, got ${b.len()}")) }
                 var out: T = @__default<T>()
                 for i in 0..wanted { out[i] = b[i] }
                 return Ok(out)
             }
         }
-        return Err(Error.new(ErrorKind.InvalidData, "sqlite: unsupported field type ${info.name}"))
+        return Err(StdError.new(ErrorKind.InvalidData, "sqlite: unsupported field type ${info.name}"))
     }
 }

@@ -38,7 +38,7 @@ build() {
   if [ -x "$dir/lib/build.sh" ]; then
     (cd "$dir" && MOTE_LIB_OUT="$out" MOTE_HEADER_DIR="$root/abi" ./lib/build.sh)
   else
-    cargo build --release --offline --manifest-path "$dir/rust/Cargo.toml" --target-dir "$target"
+    cargo build --release --manifest-path "$dir/rust/Cargo.toml" --target-dir "$target"
     # Each file is renamed into place, so a build running at the same time never sees half of one.
     cp "$target/release/lib$name.so" "$out/.lib$name.so.$$"
     mv -f "$out/.lib$name.so.$$" "$out/lib$name.so"

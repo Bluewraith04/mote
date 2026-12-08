@@ -33,16 +33,16 @@ fn bad_name(name: String) -> Bool {
 }
 
 /// Sets a variable for this process and the programs it starts; a name that is empty or has `=` in it is an `Err`.
-pub fn set(name: String, value: String) -> Result<Null, Error> {
-    if bad_name(name) { return Err(Error.new(ErrorKind.InvalidData, "${name}: not a variable name")) }
-    if env_set(name, value) < 0 { return Err(Error.new(ErrorKind.InvalidData, "${name}: cannot be set")) }
+pub fn set(name: String, value: String) -> Result<Null, StdError> {
+    if bad_name(name) { return Err(StdError.new(ErrorKind.InvalidData, "${name}: not a variable name")) }
+    if env_set(name, value) < 0 { return Err(StdError.new(ErrorKind.InvalidData, "${name}: cannot be set")) }
     return Ok(null)
 }
 
 /// Removes a variable; one that is not set is not an error.
-pub fn remove(name: String) -> Result<Null, Error> {
-    if bad_name(name) { return Err(Error.new(ErrorKind.InvalidData, "${name}: not a variable name")) }
-    if env_remove(name) < 0 { return Err(Error.new(ErrorKind.InvalidData, "${name}: cannot be removed")) }
+pub fn remove(name: String) -> Result<Null, StdError> {
+    if bad_name(name) { return Err(StdError.new(ErrorKind.InvalidData, "${name}: not a variable name")) }
+    if env_remove(name) < 0 { return Err(StdError.new(ErrorKind.InvalidData, "${name}: cannot be removed")) }
     return Ok(null)
 }
 

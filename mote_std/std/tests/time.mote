@@ -52,6 +52,15 @@ test "an instant moves by a duration and measures the span" {
     assert(later >= start, "order ge")
 }
 
+test "durations and instants clone, compare by value and debug-print" {
+    let d = Duration.from_millis(5)
+    assert(d.clone().eq(d), "duration clone")
+    assert_eq(d.debug(), "Duration(${d.to_string()})")
+    let at = Instant.now()
+    assert(at.clone().eq(at), "instant clone")
+    assert(at.debug().starts_with("Instant("), "instant debug")
+}
+
 test "a sleep moves the clock by at least its duration" {
     let start = Instant.now()
     sleep(Duration.from_millis(30))

@@ -56,6 +56,10 @@ pub(crate) struct Env<'e> {
     pub closure_conv: &'e HashSet<FuncId>,
     /// The static closure object of each function in `closure_conv` that captures nothing.
     pub statics: &'e HashMap<FuncId, DataId>,
+    /// Vtables for concrete-to-`dyn Trait` conversions: `(vtable_data_id, boxed_data_word)`.
+    pub vtables: &'e HashMap<mote_ir::VtableKey, (DataId, bool)>,
+    /// C-ABI trampolines for `extern "C" fn` callbacks: `(func_id, fn_ty) -> ClifFunc`.
+    pub callbacks: &'e HashMap<(FuncId, TyId), ClifFunc>,
     pub imports: Imports,
 }
 
@@ -110,6 +114,16 @@ pub(crate) struct Imports {
     pub undefer: ClifFunc,
     pub scope_end_error: ClifFunc,
     pub native_blocking: ClifFunc,
+    pub thread_spawn: ClifFunc,
+    pub thread_join: ClifFunc,
+    pub thread_ready: ClifFunc,
+    pub thread_message: ClifFunc,
+    pub thread_yield: ClifFunc,
+    pub thread_current_id: ClifFunc,
+    pub thread_is_main: ClifFunc,
+    pub thread_available_parallelism: ClifFunc,
+    pub task_set_workers: ClifFunc,
+    pub current_context: ClifFunc,
 }
 
 /// The user trap code of a block that cannot be reached.
@@ -231,7 +245,8 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
                     }
                 }
                 Repr::Mem(size) => {
-                    let slot = self.new_slot(size);
+                    let align = self.env.types.table.layout(self.reg_type(reg_id)).align;
+                    let slot = self.new_aligned_slot(size, align);
                     self.slots.insert(reg_id, slot);
                     let at = self.slot_addr(slot);
                     self.zero_mem(at, size);
@@ -246,7 +261,7 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
             let block = self.b.create_block();
             self.blocks.insert(block_id, block);
         }
-        let headers = loop_headers(function);
+        let headers = self.polled_loop_headers();
         let entry = self.blocks[&function.entry];
         self.b.ins().jump(entry, &[]);
         let order: Vec<_> = std::iter::once(function.entry).chain(function.blocks.iter().map(|(block, _)| block).filter(|&block| block != function.entry)).collect();
@@ -270,10 +285,79 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
         Ok(())
     }
 
+    /// Loop headers that still require a safepoint poll (elides innermost quiet leaf loops nested inside an outer polled loop).
+    fn polled_loop_headers(&self) -> HashSet<mote_ir::BlockId> {
+        let function = self.function;
+        let back_edges = loop_back_edges(function);
+        let all_headers: HashSet<_> = back_edges.keys().copied().collect();
+        if all_headers.len() < 2 {
+            return all_headers;
+        }
+        let mut preds: HashMap<mote_ir::BlockId, Vec<mote_ir::BlockId>> = HashMap::new();
+        for (id, block) in function.blocks.iter() {
+            for target in block.term.targets() {
+                preds.entry(target).or_default().push(id);
+            }
+        }
+        let bodies: HashMap<mote_ir::BlockId, HashSet<mote_ir::BlockId>> = back_edges
+            .iter()
+            .map(|(&h, sources)| {
+                let mut body = HashSet::new();
+                body.insert(h);
+                let mut stack = Vec::new();
+                for &src in sources {
+                    if body.insert(src) {
+                        stack.push(src);
+                    }
+                }
+                while let Some(b) = stack.pop() {
+                    if let Some(ps) = preds.get(&b) {
+                        for &p in ps {
+                            if body.insert(p) {
+                                stack.push(p);
+                            }
+                        }
+                    }
+                }
+                (h, body)
+            })
+            .collect();
+
+        let mut polled = all_headers.clone();
+        for (&h, body) in &bodies {
+            let nested_in_outer = bodies.iter().any(|(&outer, outer_body)| outer != h && outer_body.contains(&h));
+            if !nested_in_outer {
+                continue;
+            }
+            let has_inner_loop = all_headers.iter().any(|&other| other != h && body.contains(&other));
+            if has_inner_loop {
+                continue;
+            }
+            let leaf_quiet = body.iter().all(|&bid| {
+                function.blocks[bid].insts.iter().all(|inst| {
+                    self.is_quiet(inst)
+                        && !matches!(
+                            &inst.op,
+                            Op::Call { callee: Callee::Function(_) | Callee::Value(_) | Callee::Native(_) | Callee::TraitObjMethod { .. }, .. }
+                        )
+                })
+            });
+            if leaf_quiet {
+                polled.remove(&h);
+            }
+        }
+        polled
+    }
+
+
     fn zero(&mut self, num: Num) -> Value {
         match num {
             Num::F32 => self.b.ins().f32const(0.0),
             Num::F64 => self.b.ins().f64const(0.0),
+            Num::V128 => {
+                let handle = self.b.func.dfg.constants.insert(vec![0u8; 16].into());
+                self.b.ins().vconst(types::I8X16, handle)
+            }
             other => self.b.ins().iconst(other.clif(), 0),
         }
     }
@@ -300,10 +384,12 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
             Op::Binary { .. } => dest_is_number,
             Op::Index { object, .. } => matches!(self.env.program.types.kind(self.ty_of(object)), TyKind::Array(_) | TyKind::FixedArray(..) | TyKind::Builtin { kind: BuiltinTy::List, .. } | TyKind::Adt { .. }),
             Op::SetField { value, .. } | Op::SetIndex { value, .. } | Op::StoreCell { value, .. } | Op::StoreGlobal { value, .. } => number(self.ty_of(value)),
-            Op::Call { callee: Callee::Function(_) | Callee::Value(_), .. } => true,
-            Op::Call { callee: Callee::Intrinsic(name), .. } => {
+            Op::Call { callee: Callee::Function(_) | Callee::Value(_) | Callee::TraitObjMethod { .. }, .. } => true,
+            Op::Call { callee: Callee::Intrinsic(name), args, .. } => {
                 let name = self.env.interner.resolve(*name);
-                matches!(emitter(name), Some(Emitter::Numeric | Emitter::Print | Emitter::Mem)) || matches!(name, "list_len" | "array_len" | "list_get" | "array_get" | "string_len")
+                matches!(emitter(name), Some(Emitter::Numeric | Emitter::Print | Emitter::Mem | Emitter::Simd))
+                    || matches!(name, "list_len" | "list_capacity" | "array_len" | "list_get" | "array_get" | "list_get_unchecked" | "array_get_unchecked" | "string_len")
+                    || (matches!(name, "list_set" | "array_set" | "list_set_unchecked" | "array_set_unchecked") && args.get(2).is_some_and(|value| number(self.ty_of(value))))
             }
             _ => false,
         }
@@ -502,6 +588,7 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
         Ok(())
     }
 
+
     /// The address of a global's cell and the table's type of its value.
     fn global(&mut self, def: DefId) -> Result<(Value, mote_abi::TypeId), CompileError> {
         let DefKind::Global(global) = &self.env.program.defs[def].kind else { return Err(CompileError::internal("a global that is not a global")) };
@@ -516,6 +603,7 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
         match callee {
             Callee::Function(target) => self.call_function(inst, *target, args, outs),
             Callee::Value(closure) => self.call_value(inst, closure, args, outs),
+            Callee::TraitObjMethod { trait_def, method, method_index } => self.call_trait_obj(inst, *trait_def, *method, *method_index, args, outs),
             Callee::Native(def) => self.native_call(inst, *def, args, outs),
             Callee::Intrinsic(name) => {
                 let name = self.env.interner.resolve(*name).to_string();
@@ -525,7 +613,7 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
     }
 
     fn intrinsic(&mut self, name: &str, inst: &Inst, args: &[Operand], outs: &[RegId]) -> Result<(), CompileError> {
-        if !outs.is_empty() && !matches!(name, "list_push" | "list_pop" | "list_set" | "list_clear" | "list_set_slice" | "array_set" | "stream_next") {
+        if !outs.is_empty() && !matches!(name, "list_push" | "list_pop" | "list_set" | "list_set_unchecked" | "list_clear" | "list_reserve" | "list_set_slice" | "array_set" | "array_set_unchecked" | "stream_next" | "simd_store_array") {
             return Err(CompileError::internal(format!("the intrinsic `{name}` with a `var` argument")));
         }
         match emitter(name) {
@@ -536,11 +624,13 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
             Some(Emitter::Print) => self.print_intrinsic(name, args),
             Some(Emitter::System) => self.system_intrinsic(name, inst, args),
             Some(Emitter::Task) => self.task_intrinsic(name, inst, args),
+            Some(Emitter::Thread) => self.thread_intrinsic(name, inst, args),
             Some(Emitter::Channel) => self.channel_intrinsic(name, inst, args),
             Some(Emitter::Lock) => self.lock_intrinsic(name, inst, args),
             Some(Emitter::Atomic) => self.atomic_intrinsic(name, inst, args),
             Some(Emitter::Stream) => self.stream_intrinsic(name, inst, args, outs),
             Some(Emitter::Mem) => self.mem_intrinsic(name, inst, args),
+            Some(Emitter::Simd) => self.simd_intrinsic(name, inst, args, outs),
             None => Err(CompileError::internal(format!("the intrinsic `{name}`"))),
         }
     }
@@ -558,6 +648,7 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
         self.b.ins().call(print, &[self.context, bits, kind, flags]);
         Ok(())
     }
+
 
     /// A number, `Bool` or string operand as the 64 bits and the kind that `mote_print` and `mote_show` read.
     pub(crate) fn shown_bits(&mut self, arg: &Operand) -> Result<(Value, u32), CompileError> {
@@ -585,6 +676,7 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
                 (self.b.ins().bitcast(types::I64, MemFlags::new(), wide), shown::FLOAT32)
             }
             Num::Ref => return Err(CompileError::internal("print of an object")),
+            Num::V128 => return Err(CompileError::internal("print of a v128 vector")),
         })
     }
 
@@ -622,6 +714,7 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
         }
         Ok(())
     }
+
 
     fn unary(&mut self, op: UnaryOp, value: Value, num: Num, span: Span) -> Result<Value, CompileError> {
         Ok(match (op, num) {
@@ -688,6 +781,7 @@ impl<'e, 's, 'b> Lowering<'e, 's, 'b> {
                 NotEq => self.b.ins().icmp(IntCC::NotEqual, a, b),
                 _ => return Err(CompileError::internal("this reference operation")),
             },
+            Num::V128 => return Err(CompileError::internal("binary op on v128")),
         })
     }
 
@@ -832,14 +926,15 @@ pub(crate) fn clif_type(scalar: mote_abi::Scalar) -> Type {
         Scalar::I64 | Scalar::Ref => types::I64,
         Scalar::F32 => types::F32,
         Scalar::F64 => types::F64,
+        Scalar::V128 => types::I8X16,
     }
 }
 
-/// The blocks a jump returns to from further down a depth-first walk from the entry, which are the heads of the loops.
-fn loop_headers(function: &Function) -> HashSet<mote_ir::BlockId> {
+/// Maps each loop header to the back-edge source blocks that jump to it.
+fn loop_back_edges(function: &Function) -> HashMap<mote_ir::BlockId, Vec<mote_ir::BlockId>> {
     let mut open = HashSet::new();
     let mut done = HashSet::new();
-    let mut headers = HashSet::new();
+    let mut back_edges: HashMap<mote_ir::BlockId, Vec<mote_ir::BlockId>> = HashMap::new();
     let mut stack = vec![(function.entry, function.blocks[function.entry].term.targets(), 0)];
     open.insert(function.entry);
     while let Some((block, targets, next)) = stack.last_mut() {
@@ -853,7 +948,7 @@ fn loop_headers(function: &Function) -> HashSet<mote_ir::BlockId> {
             Some(target) => {
                 *next += 1;
                 if open.contains(&target) {
-                    headers.insert(target);
+                    back_edges.entry(target).or_default().push(block);
                 } else if !done.contains(&target) {
                     open.insert(target);
                     stack.push((target, function.blocks[target].term.targets(), 0));
@@ -861,5 +956,5 @@ fn loop_headers(function: &Function) -> HashSet<mote_ir::BlockId> {
             }
         }
     }
-    headers
+    back_edges
 }

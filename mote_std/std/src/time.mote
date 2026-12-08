@@ -1,8 +1,8 @@
 // Instants on the scheduler clock and spans of time between them.
-import { Display, Ord } from std.traits
-import sleep as pause from std.task
+import std.traits.{ Clone, Debug, Display, Eq, Ord }
+import std.task.{ sleep as pause }
 
-pub struct Duration: (Ord, Display) {
+pub struct Duration: (Ord, Display, Debug, Eq, Clone) {
     ns: Int
 
     pub fn from_nanos(n: Int) -> Duration { return Duration { ns: n } }
@@ -29,6 +29,10 @@ pub struct Duration: (Ord, Display) {
         if self.ns > other.ns { return 1 }
         return 0
     }
+    pub fn eq(self, other: Duration) -> Bool { return self.ns == other.ns }
+    pub fn __eq__(self, other: Duration) -> Bool { return self.ns == other.ns }
+    pub fn clone(self) -> Duration { return self }
+    pub fn debug(self) -> String { return "Duration(${self.to_string()})" }
     pub fn to_string(self) -> String {
         if self.ns % 1000000000 == 0 { return "${self.ns / 1000000000}s" }
         if self.ns % 1000000 == 0 { return "${self.ns / 1000000}ms" }
@@ -37,7 +41,7 @@ pub struct Duration: (Ord, Display) {
     }
 }
 
-pub struct Instant: (Ord) {
+pub struct Instant: (Ord, Debug, Eq, Clone) {
     ns: Int
 
     pub fn now() -> Instant { return Instant { ns: @__sys_now() } }
@@ -55,6 +59,10 @@ pub struct Instant: (Ord) {
         if self.ns > other.ns { return 1 }
         return 0
     }
+    pub fn eq(self, other: Instant) -> Bool { return self.ns == other.ns }
+    pub fn __eq__(self, other: Instant) -> Bool { return self.ns == other.ns }
+    pub fn clone(self) -> Instant { return self }
+    pub fn debug(self) -> String { return "Instant(${self.ns}ns)" }
 }
 
 // Parks for the span, to the next whole millisecond.

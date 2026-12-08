@@ -16,15 +16,18 @@ use crate::CompileError;
 /// The `Int` a scope token is held as.
 const TOKEN: Num = Num::Int { bits: 64, signed: true };
 
-/// Where the result of a task lies in its handle.
-fn payload_offset() -> i32 {
-    HandleKind::Task.fixed_size() as i32
+/// Where the result of a task or thread lies in its handle.
+fn payload_offset(table: &TypeTable, handle: TypeId) -> i32 {
+    match &table.get(handle).kind {
+        Kind::Handle(HandleKind::Thread, _) => HandleKind::Thread.fixed_size() as i32,
+        _ => HandleKind::Task.fixed_size() as i32,
+    }
 }
 
-/// The type of the result a task type holds.
+/// The type of the result a task or thread type holds.
 pub(crate) fn task_result(table: &TypeTable, task: TypeId) -> Option<TypeId> {
     match &table.get(task).kind {
-        Kind::Handle(HandleKind::Task, args) => args.first().copied(),
+        Kind::Handle(HandleKind::Task | HandleKind::Thread, args) => args.first().copied(),
         _ => None,
     }
 }
@@ -32,6 +35,7 @@ pub(crate) fn task_result(table: &TypeTable, task: TypeId) -> Option<TypeId> {
 /// The body of the function that runs a task: `(context, closure, handle)`, which calls the closure and stores its result in the handle.
 pub(crate) fn thunk(builder: &mut FunctionBuilder, table: &TypeTable, task: TypeId) -> Result<(), CompileError> {
     let result = task_result(table, task).ok_or_else(|| internal("a task function for a type that is not a task"))?;
+    let offset = payload_offset(table, task);
     let abi = closure_signature(table, &[], result);
     let first = builder.create_block();
     builder.append_block_params_for_function_params(first);
@@ -39,7 +43,7 @@ pub(crate) fn thunk(builder: &mut FunctionBuilder, table: &TypeTable, task: Type
     let [context, closure, handle] = builder.block_params(first)[..] else { return Err(internal("a task function without three parameters")) };
     let mut args = vec![context];
     if abi.result_in_memory {
-        args.push(builder.ins().iadd_imm(handle, i64::from(payload_offset())));
+        args.push(builder.ins().iadd_imm(handle, i64::from(offset)));
     }
     args.push(closure);
     let code = builder.ins().load(types::I64, MemFlags::trusted(), closure, CLOSURE_CODE_OFFSET as i32);
@@ -49,8 +53,8 @@ pub(crate) fn thunk(builder: &mut FunctionBuilder, table: &TypeTable, task: Type
         let mut leaves = Vec::new();
         leaves_of(table, result, 0, &mut leaves);
         let results = builder.inst_results(call).to_vec();
-        for ((offset, _), value) in leaves.iter().zip(results) {
-            emit_store(builder, value, Addr { base: handle, offset: payload_offset() + *offset as i32 });
+        for ((field_offset, _), value) in leaves.iter().zip(results) {
+            emit_store(builder, value, Addr { base: handle, offset: offset + *field_offset as i32 });
         }
     }
     builder.ins().return_(&[]);
@@ -209,8 +213,83 @@ impl Lowering<'_, '_, '_> {
                 let closure = self.num_operand(work, Num::Ref)?;
                 self.start(inst, closure, None)
             }
+            ("task_set_workers", [count]) => {
+                let count = self.num_operand(count, TOKEN)?;
+                let ok = self.entry(self.env.imports.task_set_workers, &[count])[0];
+                let ok = self.b.ins().ireduce(types::I8, ok);
+                self.set(inst.dest, Some(ok));
+                Ok(())
+            }
             _ => Err(CompileError::internal(format!("the intrinsic `{name}` with these arguments"))),
         }
+    }
+
+    /// The rows `thread_spawn`, `thread_spawn_with`, `thread_join`, `thread_is_finished`, `thread_yield`, `thread_current_id`, `thread_is_main`, `thread_available_parallelism`.
+    pub(crate) fn thread_intrinsic(&mut self, name: &str, inst: &Inst, args: &[Operand]) -> Result<(), CompileError> {
+        match (name, args) {
+            ("thread_spawn", [work]) => {
+                let closure = self.num_operand(work, Num::Ref)?;
+                self.start_thread(inst, closure, None)
+            }
+            ("thread_spawn_with", [thread_name, stack_size, work]) => {
+                let name_ref = self.num_operand(thread_name, Num::Ref)?;
+                let stack_size = self.num_operand(stack_size, TOKEN)?;
+                let closure = self.num_operand(work, Num::Ref)?;
+                let slot = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
+                let addr = self.b.ins().stack_addr(types::I64, slot, 0);
+                self.store(name_ref, Addr { base: addr, offset: 0 });
+                self.store(stack_size, Addr { base: addr, offset: 8 });
+                self.start_thread(inst, closure, Some(addr))
+            }
+            ("thread_join", [thread]) => {
+                let dest = inst.dest.ok_or_else(|| internal("a thread_join with no destination"))?;
+                let thread_ty = self.env.types.id(self.ty_of(thread));
+                let handle = self.num_operand(thread, Num::Ref)?;
+                let state = self.entry(self.env.imports.thread_join, &[handle])[0];
+                self.await_result_with(dest, self.reg_type(dest), 0, thread_ty, handle, state, self.env.imports.thread_message)
+            }
+            ("thread_is_finished", [thread]) => {
+                let handle = self.num_operand(thread, Num::Ref)?;
+                let ready = self.entry(self.env.imports.thread_ready, &[handle])[0];
+                let ready = self.b.ins().ireduce(types::I8, ready);
+                self.set(inst.dest, Some(ready));
+                Ok(())
+            }
+            ("thread_yield", []) => {
+                self.entry(self.env.imports.thread_yield, &[]);
+                Ok(())
+            }
+            ("thread_current_id", []) => {
+                let id = self.entry(self.env.imports.thread_current_id, &[])[0];
+                self.set(inst.dest, Some(id));
+                Ok(())
+            }
+            ("thread_is_main", []) => {
+                let is_main = self.entry(self.env.imports.thread_is_main, &[])[0];
+                let is_main = self.b.ins().ireduce(types::I8, is_main);
+                self.set(inst.dest, Some(is_main));
+                Ok(())
+            }
+            ("thread_available_parallelism", []) => {
+                let count = self.entry(self.env.imports.thread_available_parallelism, &[])[0];
+                self.set(inst.dest, Some(count));
+                Ok(())
+            }
+            _ => Err(CompileError::internal(format!("the intrinsic `{name}` with these arguments"))),
+        }
+    }
+
+    fn start_thread(&mut self, inst: &Inst, closure: Value, config_ptr: Option<Value>) -> Result<(), CompileError> {
+        let dest = inst.dest.ok_or_else(|| internal("a thread_spawn with no destination"))?;
+        let thread = self.reg_type(dest);
+        let thunk = *self.env.task_thunks.get(&thread).ok_or_else(|| internal("a thread type with no function"))?;
+        let thunk = self.func_ref(thunk);
+        let thunk = self.b.ins().func_addr(types::I64, thunk);
+        let ty = self.b.ins().iconst(types::I32, i64::from(thread.raw()));
+        let config = config_ptr.unwrap_or_else(|| self.b.ins().iconst(types::I64, 0));
+        let handle = self.entry(self.env.imports.thread_spawn, &[ty, thunk, closure, config])[0];
+        self.set(inst.dest, Some(handle));
+        Ok(())
     }
 
     /// `task_view`: a handle of the dest's task type that shares the task of the first and converts its result with the closure.
@@ -238,7 +317,7 @@ impl Lowering<'_, '_, '_> {
 
     /// Copies the result of a returned task to the address: what its converter gives when the handle is a view, else the payload.
     fn task_result_into(&mut self, handle: Value, task: TypeId, result: TypeId, to: Addr) -> Result<(), CompileError> {
-        let payload = Addr { base: handle, offset: payload_offset() };
+        let payload = Addr { base: handle, offset: payload_offset(&self.env.types.table, task) };
         if !self.env.viewed_tasks.contains(&task) {
             return self.copy_value_at(payload, to, result);
         }
@@ -356,6 +435,11 @@ impl Lowering<'_, '_, '_> {
 
     /// Writes `Ok` of the task's result, or an `Err` that says why not, as the `Result` type at the offset of the register, for the state the task ended in.
     fn await_result(&mut self, dest: RegId, result: TypeId, base: u32, task: TypeId, handle: Value, state: Value) -> Result<(), CompileError> {
+        self.await_result_with(dest, result, base, task, handle, state, self.env.imports.task_message)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn await_result_with(&mut self, dest: RegId, result: TypeId, base: u32, task: TypeId, handle: Value, state: Value, message_entry: ClifFunc) -> Result<(), CompileError> {
         let types = self.env.types;
         let info = types.table.get(result);
         if !matches!(info.kind, Kind::Enum(_)) {
@@ -379,7 +463,7 @@ impl Lowering<'_, '_, '_> {
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(failed);
-        let message = self.entry(self.env.imports.task_message, &[handle])[0];
+        let message = self.entry(message_entry, &[handle])[0];
         let faulted = self.b.ins().icmp_imm(IntCC::Equal, state, TASK_FAULTED as i64);
         self.write_error(dest, result, base, faulted, message)?;
         self.b.ins().jump(join, &[]);

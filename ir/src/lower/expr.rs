@@ -83,7 +83,7 @@ impl Lowering<'_> {
             ExprKind::Is { expr, ty: target } => self.is_type(*expr, *target, span),
             ExprKind::Convert { conversion, expr } => self.convert(*conversion, *expr, ty, span),
             ExprKind::Unwrap(inner) => self.unwrap(*inner, ty, span),
-            ExprKind::Propagate(inner) => self.propagate(*inner, span),
+            ExprKind::Propagate(inner) => self.propagate(id, *inner, span),
             ExprKind::Closure(closure) => self.closure(closure, ty, span),
             ExprKind::Spawn { task, scoped } => self.spawn(task, *scoped, ty, span),
             ExprKind::If { condition, then, otherwise } => self.if_value(condition, *then, *otherwise, ty, span),

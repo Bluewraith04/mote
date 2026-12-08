@@ -1,6 +1,8 @@
 // The functions of the external library `fs`.
 
 extern "fs" {
+    pub fn fs_stdio(which: Int) -> Int
+
     @blocking
     pub fn fs_open(path: String, flags: Int, mode: Int) -> Int
 

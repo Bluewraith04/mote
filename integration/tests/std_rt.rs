@@ -31,9 +31,9 @@ fn pick(a: Int64, b: UInt8, c: Float32, d: Bool, e: Float) -> Option<String> {
     return Some("${a} ${b} ${c} ${d} ${e}")
 }
 
-fn halve(n: Int) -> Result<Int, Error> {
+fn halve(n: Int) -> Result<Int, StdError> {
     if n % 2 != 0 {
-        return Err(Error.new(ErrorKind.InvalidData, "odd"))
+        return Err(StdError.new(ErrorKind.InvalidData, "odd"))
     }
     return Ok(n / 2)
 }
@@ -72,13 +72,23 @@ fn std_rt_prelude_the_byte_buffer_needs_an_import() {
 
 /// The built executable of the source, run with the arguments and the standard input.
 fn exe_run(source: &str, args: &[&str], stdin: &str) -> std::process::Output {
+    exe_run_env(source, args, &[], stdin)
+}
+
+/// The built executable of the source, run with the arguments, environment variables, and standard input.
+fn exe_run_env(source: &str, args: &[&str], env: &[(&str, &str)], stdin: &str) -> std::process::Output {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let scratch = Scratch::new();
     let dir = app(&scratch, source);
     let built = run("build", &dir, &scratch.path("home"));
     assert_eq!(built.code, 0, "{}{}", built.stdout, built.stderr);
-    let mut child = Command::new(dir.join("target/app")).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut cmd = Command::new(dir.join("target/app"));
+    cmd.args(args);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
     child.wait_with_output().unwrap()
 }
@@ -104,10 +114,12 @@ fn std_rt_io_read_line_in_run_sees_the_end_of_input() {
 }
 
 #[test]
-fn std_rt_io_args_are_the_words_after_the_double_dash() {
+fn std_rt_io_args_pass_directly_to_the_program() {
     let source = "import { args } from std.io\n\nfn main() {\n    let all = args()\n    println(all.len())\n    for a in all {\n        println(a)\n    }\n}\n";
-    let out = exe_run(source, &["--", "x", "-y", "z z"], "");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "3\nx\n-y\nz z\n");
+    let out = exe_run(source, &["x", "-y", "--name", "z z"], "");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "4\nx\n-y\n--name\nz z\n");
+    let literal_flags = exe_run(source, &["--", "--seed", "7"], "");
+    assert_eq!(String::from_utf8_lossy(&literal_flags.stdout), "3\n--\n--seed\n7\n");
     let none = exe_run(source, &[], "");
     assert_eq!(String::from_utf8_lossy(&none.stdout), "0\n");
 }
@@ -140,14 +152,6 @@ fn std_rt_io_main_that_returns_an_int_exits_with_it() {
     assert_eq!(run("run", &dir, &scratch.path("home")).code, 4);
 }
 
-const TIMED: &str = "import { Duration, Instant, sleep } from std.time\n\nfn main() {\n    let start = Instant.now()\n    sleep(Duration.from_millis(250))\n    println(start.elapsed())\n}\n";
-
-#[test]
-fn std_rt_time_the_clock_is_virtual_under_a_seed_and_a_sleep_is_exact() {
-    let out = exe_run(TIMED, &["--seed", "7"], "");
-    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stdout).as_ref()), (Some(0), "250ms\n"));
-}
-
 #[test]
 fn std_rt_time_a_sleep_takes_at_least_its_duration_on_the_real_clock() {
     let source = "import { Duration, Instant, sleep } from std.time\n\nfn main() {\n    let start = Instant.now()\n    sleep(Duration.from_millis(60))\n    println(start.elapsed().as_millis() >= 60)\n}\n";
@@ -156,7 +160,7 @@ fn std_rt_time_a_sleep_takes_at_least_its_duration_on_the_real_clock() {
 
 #[test]
 fn std_rt_time_a_sleep_in_a_task_and_the_main_task_share_one_clock() {
-    let source = "import { Duration, Instant, sleep } from std.time\n\nfn main() {\n    let start = Instant.now()\n    let task = spawn {\n        sleep(Duration.from_millis(100))\n        return start.elapsed().as_millis()\n    }\n    sleep(Duration.from_millis(300))\n    println(task.await()!)\n    println(start.elapsed())\n}\n";
-    let out = exe_run(source, &["--seed", "3"], "");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "100\n300ms\n");
+    let source = "import { Duration, Instant, sleep } from std.time\n\nfn main() {\n    let start = Instant.now()\n    let task = spawn {\n        sleep(Duration.from_millis(30))\n        return start.elapsed().as_millis() >= 25\n    }\n    sleep(Duration.from_millis(80))\n    println(task.await()!)\n    println(start.elapsed().as_millis() >= 75)\n}\n";
+    let out = exe_run(source, &[], "");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "true\ntrue\n");
 }

@@ -55,7 +55,7 @@ impl TaskContext {
 
 /// Whether the runtime keeps a record for an object of the kind and frees it when the object dies.
 pub fn is_finalized(kind: &Kind) -> bool {
-    matches!(kind, Kind::Handle(HandleKind::Port | HandleKind::Task | HandleKind::Channel | HandleKind::Mutex | HandleKind::Once, _))
+    matches!(kind, Kind::Handle(HandleKind::Port | HandleKind::Task | HandleKind::Channel | HandleKind::Mutex | HandleKind::Once | HandleKind::Thread, _))
 }
 
 /// The bytes the inline sequence takes for a type, or `None` when the type calls `Entry::Alloc`.
@@ -152,7 +152,7 @@ mod tests {
     fn region_a_task_channel_mutex_and_once_are_finalized_like_a_port() {
         let mut table = TypeTable::new();
         let int = table.add("Int", Kind::Scalar(Scalar::I64));
-        for kind in [HandleKind::Task, HandleKind::Channel, HandleKind::Mutex, HandleKind::Once] {
+        for kind in [HandleKind::Task, HandleKind::Channel, HandleKind::Mutex, HandleKind::Once, HandleKind::Thread] {
             let id = table.add("Handle", Kind::Handle(kind, vec![int]));
             assert_eq!(inline_size(&table, id), None, "{kind:?}");
             assert!(is_finalized(&table.get(id).kind), "{kind:?}");

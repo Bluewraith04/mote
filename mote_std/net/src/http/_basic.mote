@@ -11,4 +11,4 @@ pub fn hex_value(code: Int) -> Int {
 pub let MAX_LINE = 8192
 pub let MAX_HEADERS = 200
 
-pub fn invalid(text: String) -> Error { return Error.new(ErrorKind.InvalidData, text) }
+pub fn invalid(text: String) -> StdError { return StdError.new(ErrorKind.InvalidData, text) }

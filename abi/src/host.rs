@@ -131,10 +131,10 @@ mod tests {
 
     #[test]
     fn host_header_file_is_the_generated_text() {
-        if std::env::var_os("MOTE_BLESS").is_some() {
+        if std::env::var_os("MOTE_UPDATE_SNAPSHOTS").is_some() {
             std::fs::write(header_file(), header()).unwrap();
         }
-        assert_eq!(std::fs::read_to_string(header_file()).unwrap(), header(), "run with MOTE_BLESS=1 to regenerate abi/mote.h");
+        assert_eq!(std::fs::read_to_string(header_file()).unwrap(), header(), "run with MOTE_UPDATE_SNAPSHOTS=1 to regenerate abi/mote.h");
     }
 
     #[test]

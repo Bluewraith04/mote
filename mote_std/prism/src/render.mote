@@ -1,0 +1,418 @@
+// Textures, render pipelines, and render pass state.
+
+import std.mem.Buffer
+import std.traits.Closeable
+import { last_error } from ._errors
+import {
+    prism_encoder_create,
+    prism_encoder_free,
+    prism_encoder_submit_and_read_texture,
+    prism_render_pipeline_free,
+    prism_sampler_free,
+    prism_texture_free,
+    prism_texture_view_create,
+    prism_texture_write,
+    prism_texture_write_region,
+} from ._lib
+import { BindGroupLayout } from .bind
+import { ShaderModule } from .pipeline
+
+pub const FORMAT_RGBA8: Int = 0
+pub const FORMAT_RGBA8_SRGB: Int = 1
+pub const FORMAT_BGRA8: Int = 2
+pub const FORMAT_BGRA8_SRGB: Int = 3
+pub const FORMAT_RGBA16F: Int = 4
+pub const FORMAT_RGBA32F: Int = 5
+pub const FORMAT_R8: Int = 6
+pub const FORMAT_RG8: Int = 7
+pub const FORMAT_R32F: Int = 8
+pub const FORMAT_DEPTH32F: Int = 10
+pub const FORMAT_DEPTH24_STENCIL8: Int = 11
+pub const FORMAT_R32UINT: Int = 12
+pub const FORMAT_RG32UINT: Int = 13
+pub const FORMAT_RGBA32UINT: Int = 14
+
+pub const TEX_RENDER: Int = 1
+pub const TEX_BINDING: Int = 2
+pub const TEX_COPY_SRC: Int = 4
+pub const TEX_COPY_DST: Int = 8
+pub const TEX_STORAGE: Int = 16
+
+pub const TEX_DIM_2D: Int = 0
+pub const TEX_DIM_2D_ARRAY: Int = 1
+pub const TEX_DIM_CUBE: Int = 2
+pub const TEX_DIM_3D: Int = 3
+
+pub const VERT_F32: Int = 0
+pub const VERT_F32X2: Int = 1
+pub const VERT_F32X3: Int = 2
+pub const VERT_F32X4: Int = 3
+pub const VERT_U32: Int = 4
+pub const VERT_UNORM8X4: Int = 5
+pub const VERT_S32: Int = 6
+pub const VERT_S32X2: Int = 7
+pub const VERT_S32X3: Int = 8
+pub const VERT_S32X4: Int = 9
+pub const VERT_U32X2: Int = 10
+pub const VERT_U32X3: Int = 11
+pub const VERT_U32X4: Int = 12
+pub const VERT_U16X2: Int = 13
+pub const VERT_U16X4: Int = 14
+pub const VERT_S16X2: Int = 15
+pub const VERT_S16X4: Int = 16
+pub const VERT_UNORM16X2: Int = 17
+pub const VERT_UNORM16X4: Int = 18
+pub const VERT_U8X4: Int = 19
+pub const VERT_S8X4: Int = 20
+
+pub const STEP_VERTEX: Int = 0
+pub const STEP_INSTANCE: Int = 1
+
+pub const TOPOLOGY_TRIANGLES: Int = 0
+pub const TOPOLOGY_TRIANGLE_STRIP: Int = 1
+pub const TOPOLOGY_LINES: Int = 2
+pub const TOPOLOGY_POINTS: Int = 3
+
+pub const BLEND_NONE: Int = 0
+pub const BLEND_ALPHA: Int = 1
+pub const BLEND_ADDITIVE: Int = 2
+
+pub const INDEX_U16: Int = 0
+pub const INDEX_U32: Int = 1
+
+pub const CULL_NONE: Int = 0
+pub const CULL_BACK: Int = 1
+pub const CULL_FRONT: Int = 2
+
+pub const FILTER_NEAREST: Int = 0
+pub const FILTER_LINEAR: Int = 1
+
+pub const ADDRESS_CLAMP: Int = 0
+pub const ADDRESS_REPEAT: Int = 1
+pub const ADDRESS_MIRROR: Int = 2
+
+pub const COMPARE_NONE: Int = 0
+pub const COMPARE_NEVER: Int = 1
+pub const COMPARE_LESS: Int = 2
+pub const COMPARE_EQUAL: Int = 3
+pub const COMPARE_LESS_EQUAL: Int = 4
+pub const COMPARE_GREATER: Int = 5
+pub const COMPARE_NOT_EQUAL: Int = 6
+pub const COMPARE_GREATER_EQUAL: Int = 7
+pub const COMPARE_ALWAYS: Int = 8
+
+/// Linear RGBA clear color with components in `0.0..=1.0`.
+pub struct Color {
+    pub r: Float
+    pub g: Float
+    pub b: Float
+    pub a: Float
+
+    pub fn rgba(r: Float, g: Float, b: Float, a: Float) -> Color {
+        return Color { r: r, g: g, b: b, a: a }
+    }
+
+    pub fn rgb(r: Float, g: Float, b: Float) -> Color {
+        return Color { r: r, g: g, b: b, a: 1.0 }
+    }
+
+    pub fn black() -> Color {
+        return Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+    }
+
+    pub fn white() -> Color {
+        return Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    }
+}
+
+/// Native `wgpu::Texture` handle (2D, one mip, `FORMAT_RGBA8`).
+pub class Texture: (Closeable) {
+    handle: Int
+    dev_handle: Int
+    w: Int
+    h: Int
+    closed: AtomicBool
+
+    pub fn from_raw(handle: Int, dev_handle: Int, w: Int, h: Int) -> Texture {
+        return Texture { handle: handle, dev_handle: dev_handle, w: w, h: h, closed: AtomicBool.new(false) }
+    }
+
+    pub fn raw(self) -> Int { return self.handle }
+    pub fn dev_raw(self) -> Int { return self.dev_handle }
+    pub fn width(self) -> Int { return self.w }
+    pub fn height(self) -> Int { return self.h }
+
+    /// Uploads `width * height * 4` bytes of RGBA pixels.
+    pub fn upload_rgba(self, pixels: [UInt8]) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("Texture is closed")) }
+        let rc = prism_texture_write(self.dev_handle, self.handle, pixels)
+        if rc < 0 { return Err(last_error("prism_texture_write failed")) }
+        return Ok(null)
+    }
+
+    /// Uploads `width * height * bpp` bytes to a specific mip level and array/cube layer.
+    pub fn upload_region(self, mip: Int, layer: Int, pixels: [UInt8]) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("Texture is closed")) }
+        let rc = prism_texture_write_region(self.dev_handle, self.handle, mip, layer, pixels)
+        if rc < 0 { return Err(last_error("prism_texture_write_region failed")) }
+        return Ok(null)
+    }
+
+    /// Creates a sub-resource `TextureView` for a mip/layer slice (must be closed separately).
+    pub fn view(self, base_mip: Int = 0, mip_count: Int = 1, base_layer: Int = 0, layer_count: Int = 1, dim: Int = TEX_DIM_2D) -> Result<Texture, StdError> {
+        if self.closed.load() { return Err(StdError.other("Texture is closed")) }
+        let vh = prism_texture_view_create(self.handle, base_mip, mip_count, base_layer, layer_count, dim)
+        if vh == 0 { return Err(last_error("prism_texture_view_create failed")) }
+        return Ok(Texture.from_raw(vh, self.dev_handle, self.w, self.h))
+    }
+
+    /// Reads back `width * height * 4` bytes of RGBA pixels.
+    pub fn read_rgba(self) -> Result<[UInt8], StdError> {
+        return self.read_bytes(self.w * self.h * 4)
+    }
+
+    /// Reads back `byte_len` raw bytes from the texture (`width * height * bytes_per_pixel`).
+    pub fn read_bytes(self, byte_len: Int) -> Result<[UInt8], StdError> {
+        if self.closed.load() { return Err(StdError.other("Texture is closed")) }
+        let enc = prism_encoder_create(self.dev_handle)
+        if enc == 0 { return Err(last_error("prism_encoder_create failed")) }
+        let buf = Buffer<UInt8>.alloc(byte_len)
+        let rc = prism_encoder_submit_and_read_texture(self.dev_handle, enc, self.handle, buf.as_ptr(), byte_len)
+        let _ = prism_encoder_free(enc)
+        if rc < 0 {
+            let _ = buf.close()
+            return Err(last_error("prism_encoder_submit_and_read_texture failed"))
+        }
+        var out: [UInt8] = [0; byte_len]
+        let p = buf.as_ptr()
+        var i = 0
+        while i < byte_len {
+            out[i] = p[i]
+            i += 1
+        }
+        let _ = buf.close()
+        return Ok(out)
+    }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            if self.handle != 0 {
+                let _ = prism_texture_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}
+
+/// Native `wgpu::Sampler` handle.
+pub class Sampler: (Closeable) {
+    handle: Int
+    closed: AtomicBool
+
+    pub fn from_raw(handle: Int) -> Sampler {
+        return Sampler { handle: handle, closed: AtomicBool.new(false) }
+    }
+
+    pub fn raw(self) -> Int { return self.handle }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            if self.handle != 0 {
+                let _ = prism_sampler_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}
+
+/// Native `wgpu::RenderPipeline` handle.
+pub class RenderPipeline: (Closeable) {
+    handle: Int
+    closed: AtomicBool
+
+    pub fn from_raw(handle: Int) -> RenderPipeline {
+        return RenderPipeline { handle: handle, closed: AtomicBool.new(false) }
+    }
+
+    pub fn raw(self) -> Int { return self.handle }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            if self.handle != 0 {
+                let _ = prism_render_pipeline_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}
+
+/// Render pass target(s), clear color, and optional depth/resolve attachments.
+pub class PassDesc {
+    pub target: Texture?
+    pub var clear_color: Color?
+    pub var depth_tex: Texture?
+    pub var depth_clear_val: Float?
+    pub var resolve_tex: Texture?
+    pub var extra_targets: List<Texture>
+    pub var extra_clears: List<Color?>
+
+    pub fn to(target: Texture) -> PassDesc {
+        return PassDesc {
+            target: target,
+            clear_color: null,
+            depth_tex: null,
+            depth_clear_val: null,
+            resolve_tex: null,
+            extra_targets: List.new(),
+            extra_clears: List.new(),
+        }
+    }
+
+    /// Creates a depth-only render pass with no color attachments, clearing `depth` to `clear_val`.
+    pub fn depth_only(depth: Texture, clear_val: Float = 1.0) -> PassDesc {
+        return PassDesc {
+            target: null,
+            clear_color: null,
+            depth_tex: depth,
+            depth_clear_val: clear_val,
+            resolve_tex: null,
+            extra_targets: List.new(),
+            extra_clears: List.new(),
+        }
+    }
+
+    /// Creates a depth-only render pass with no color attachments, preserving `depth`.
+    pub fn depth_only_load(depth: Texture) -> PassDesc {
+        return PassDesc {
+            target: null,
+            clear_color: null,
+            depth_tex: depth,
+            depth_clear_val: null,
+            resolve_tex: null,
+            extra_targets: List.new(),
+            extra_clears: List.new(),
+        }
+    }
+
+    /// Adds an extra color attachment for multiple render targets (MRT).
+    pub fn also(var self, target: Texture, clear: Color? = null) -> PassDesc {
+        self.extra_targets.push(target)
+        self.extra_clears.push(clear)
+        return self
+    }
+
+    pub fn clear(var self, color: Color) -> PassDesc {
+        self.clear_color = color
+        return self
+    }
+
+    pub fn depth(var self, depth: Texture, clear_val: Float = 1.0) -> PassDesc {
+        self.depth_tex = depth
+        self.depth_clear_val = clear_val
+        return self
+    }
+
+    pub fn depth_load(var self, depth: Texture) -> PassDesc {
+        self.depth_tex = depth
+        self.depth_clear_val = null
+        return self
+    }
+
+    pub fn resolve(var self, resolve: Texture) -> PassDesc {
+        self.resolve_tex = resolve
+        return self
+    }
+}
+
+/// Fluent description of a render pipeline for `Device.render_pipeline`.
+pub class RenderPipelineDesc {
+    pub vertex: ShaderModule
+    pub fragment: ShaderModule
+    pub var vertex_entry: String
+    pub var fragment_entry: String
+    pub var layout_handle: Int
+    pub var format: Int
+    pub var stride: Int
+    pub var locations: List<Int>
+    pub var formats: List<Int>
+    pub var offsets: List<Int>
+    pub var topology: Int
+    pub var blend: Int
+    pub var cull: Int
+    pub var depth_format: Int
+    pub var depth_write: Bool
+    pub var depth_compare: Int
+
+    pub fn new(vertex: ShaderModule, fragment: ShaderModule) -> RenderPipelineDesc {
+        return RenderPipelineDesc {
+            vertex: vertex,
+            fragment: fragment,
+            vertex_entry: "vs_main",
+            fragment_entry: "fs_main",
+            layout_handle: 0,
+            format: FORMAT_RGBA8,
+            stride: 0,
+            locations: List.new(),
+            formats: List.new(),
+            offsets: List.new(),
+            topology: TOPOLOGY_TRIANGLES,
+            blend: BLEND_NONE,
+            cull: CULL_NONE,
+            depth_format: -1,
+            depth_write: true,
+            depth_compare: COMPARE_LESS,
+        }
+    }
+
+    pub fn entries(var self, vertex_entry: String, fragment_entry: String) -> RenderPipelineDesc {
+        self.vertex_entry = vertex_entry
+        self.fragment_entry = fragment_entry
+        return self
+    }
+
+    pub fn layout(var self, layout: BindGroupLayout) -> RenderPipelineDesc {
+        self.layout_handle = layout.raw()
+        return self
+    }
+
+    /// Sets the byte stride of vertex buffer slot 0.
+    pub fn vertex_buffer(var self, stride: Int) -> RenderPipelineDesc {
+        self.stride = stride
+        return self
+    }
+
+    /// Adds a vertex attribute at `location` read from byte `offset` as `VERT_*` format `format`.
+    pub fn attr(var self, location: Int, format: Int, offset: Int) -> RenderPipelineDesc {
+        self.locations.push(location)
+        self.formats.push(format)
+        self.offsets.push(offset)
+        return self
+    }
+
+    pub fn target(var self, format: Int) -> RenderPipelineDesc {
+        self.format = format
+        return self
+    }
+
+    pub fn topology_of(var self, topology: Int) -> RenderPipelineDesc {
+        self.topology = topology
+        return self
+    }
+
+    pub fn blend_with(var self, blend: Int) -> RenderPipelineDesc {
+        self.blend = blend
+        return self
+    }
+
+    pub fn cull_with(var self, cull: Int) -> RenderPipelineDesc {
+        self.cull = cull
+        return self
+    }
+
+    pub fn depth(var self, format: Int = FORMAT_DEPTH32F, write: Bool = true, compare: Int = COMPARE_LESS) -> RenderPipelineDesc {
+        self.depth_format = format
+        self.depth_write = write
+        self.depth_compare = compare
+        return self
+    }
+}

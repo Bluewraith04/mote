@@ -23,6 +23,10 @@ pub enum NativeReason {
     ArrayResult,
     /// A `PortEnd` is a parameter only.
     PortResult,
+    /// A `@repr(C)` struct cannot be passed or returned by value by a `@blocking` extern or a callback; use `var s: S` or `Pointer<S>`.
+    StructByValue,
+    /// A callback cannot cross a `@blocking` extern: the helper thread is not a Mote thread.
+    BlockingCallback,
     Unsupported,
 }
 
@@ -75,6 +79,17 @@ pub fn c_type(program: &Program, ty: TyId, result: bool) -> Result<CType, Native
         TyKind::Builtin { kind: BuiltinTy::Pointer, .. } => Ok(CType::Pointer),
         TyKind::Builtin { kind: BuiltinTy::PortEnd, .. } => if result { Err(NativeReason::PortResult) } else { Ok(CType::PortEnd) },
         TyKind::Optional(inner) if is_pointer(*inner, program) => Ok(CType::NullablePointer),
+        TyKind::Function(function) if function.extern_c => Ok(CType::Callback),
+        TyKind::Adt { def, args } if args.is_empty() => {
+            if let crate::defs::DefKind::Record(record) = &program.defs[*def].kind
+                && !record.is_class
+                && record.repr_c
+            {
+                Ok(CType::StructVal)
+            } else {
+                Err(NativeReason::Unsupported)
+            }
+        }
         _ => {
             let _ = is_port_end;
             Err(NativeReason::Unsupported)
@@ -100,17 +115,63 @@ pub fn signature(function: &Function, program: &Program) -> Result<NativeSig, Na
             return Err(fail(Some(index), param.ty, NativeReason::Variadic));
         }
         let ty = c_type(program, param.ty, false).map_err(|reason| fail(Some(index), param.ty, reason))?;
+        if ty == CType::Callback && link.blocking {
+            return Err(fail(Some(index), param.ty, NativeReason::BlockingCallback));
+        }
         if param.is_var {
+            let ty = if ty == CType::StructVal { CType::StructRef } else { ty };
             if !ty.can_be_by_ref() {
                 return Err(fail(Some(index), param.ty, NativeReason::VarParameter));
             }
             params.push(CParam::by_ref(ty));
         } else {
+            if ty == CType::StructVal && link.blocking {
+                return Err(fail(Some(index), param.ty, NativeReason::StructByValue));
+            }
             params.push(CParam::value(ty));
         }
     }
     let ret = c_type(program, function.ret, true).map_err(|reason| fail(None, function.ret, reason))?;
+    if ret == CType::Callback && link.blocking {
+        return Err(fail(None, function.ret, NativeReason::BlockingCallback));
+    }
+    if ret == CType::StructVal && link.blocking {
+        return Err(fail(None, function.ret, NativeReason::StructByValue));
+    }
     Ok(NativeSig { params, ret, blocking: link.blocking })
+}
+
+/// The C signature of an `extern "C" fn` callback type, or the first reason it has none.
+pub fn callback_signature(program: &Program, sig: &crate::types::FnTy) -> Result<NativeSig, NativeError> {
+    let fail = |param, ty, reason| NativeError { param, ty, reason };
+    let allowed = |ty: CType| !matches!(ty, CType::StringIn | CType::StringOut | CType::Array | CType::FixedArray | CType::PortEnd);
+    let mut params = Vec::new();
+    for (index, param) in sig.params.iter().enumerate() {
+        let ty = c_type(program, param.ty, false).map_err(|reason| fail(Some(index), param.ty, reason))?;
+        if !allowed(ty) {
+            return Err(fail(Some(index), param.ty, NativeReason::Unsupported));
+        }
+        if param.is_var {
+            let ty = if ty == CType::StructVal { CType::StructRef } else { ty };
+            if !ty.can_be_by_ref() {
+                return Err(fail(Some(index), param.ty, NativeReason::VarParameter));
+            }
+            params.push(CParam::by_ref(ty));
+        } else {
+            if ty == CType::StructVal {
+                return Err(fail(Some(index), param.ty, NativeReason::StructByValue));
+            }
+            params.push(CParam::value(ty));
+        }
+    }
+    let ret = c_type(program, sig.ret, true).map_err(|reason| fail(None, sig.ret, reason))?;
+    if ret == CType::StructVal {
+        return Err(fail(None, sig.ret, NativeReason::StructByValue));
+    }
+    if !allowed(ret) {
+        return Err(fail(None, sig.ret, NativeReason::Unsupported));
+    }
+    Ok(NativeSig { params, ret, blocking: false })
 }
 
 impl Program {
@@ -397,5 +458,45 @@ mod tests {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].def, bad);
         assert_eq!(failures[0].error.reason, NativeReason::Unsupported);
+    }
+
+    #[test]
+    fn repr_c_struct_crosses_by_value_or_var_ref_but_not_in_blocking_or_callbacks() {
+        let mut fixture = Fixture::new();
+        let pkt = fixture.def("Packet");
+        fixture.program.defs[pkt].kind = DefKind::Record(crate::defs::Record { is_class: false, repr_c: true, ..Default::default() });
+        let pkt_ty = fixture.program.types.adt_types(pkt, vec![]);
+        assert_eq!(c_type(&fixture.program, pkt_ty, false), Ok(CType::StructVal));
+        assert_eq!(c_type(&fixture.program, pkt_ty, true), Ok(CType::StructVal));
+
+        let by_ref = native(&mut fixture, "net", vec![(pkt_ty, true)], TyId::INT32, false);
+        let sig = signature(&by_ref, &fixture.program).unwrap();
+        assert_eq!(sig.params, [CParam::by_ref(CType::StructRef)]);
+
+        let by_val = native(&mut fixture, "net", vec![(pkt_ty, false)], pkt_ty, false);
+        let sig = signature(&by_val, &fixture.program).unwrap();
+        assert_eq!((sig.params, sig.ret), (vec![CParam::value(CType::StructVal)], CType::StructVal));
+
+        let blocking_param = native(&mut fixture, "net", vec![(pkt_ty, false)], TyId::UNIT, true);
+        assert_eq!(signature(&blocking_param, &fixture.program).unwrap_err().reason, NativeReason::StructByValue);
+        let blocking_result = native(&mut fixture, "net", vec![], pkt_ty, true);
+        assert_eq!(signature(&blocking_result, &fixture.program).unwrap_err().reason, NativeReason::StructByValue);
+
+        let param = crate::types::FnParam { ty: pkt_ty, is_var: false };
+        let callback = crate::types::FnTy { params: vec![param], ret: TyId::UNIT, send: false, extern_c: true };
+        assert_eq!(callback_signature(&fixture.program, &callback).unwrap_err().reason, NativeReason::StructByValue);
+    }
+
+    #[test]
+    fn extern_c_fn_maps_to_callback_and_validates_params() {
+        let mut fixture = Fixture::new();
+        let param = crate::types::FnParam { ty: TyId::INT32, is_var: false };
+        let cb_ty = fixture.program.types.function_with_abi(vec![param.clone()], TyId::INT32, false, true);
+        assert_eq!(c_type(&fixture.program, cb_ty, false), Ok(CType::Callback));
+        assert_eq!(c_type(&fixture.program, cb_ty, true), Ok(CType::Callback));
+        let ok_sig = crate::types::FnTy { params: vec![param], ret: TyId::INT32, send: false, extern_c: true };
+        assert!(callback_signature(&fixture.program, &ok_sig).is_ok());
+        let bad_sig = crate::types::FnTy { params: vec![crate::types::FnParam { ty: TyId::STRING, is_var: false }], ret: TyId::UNIT, send: false, extern_c: true };
+        assert_eq!(callback_signature(&fixture.program, &bad_sig).unwrap_err().reason, NativeReason::Unsupported);
     }
 }

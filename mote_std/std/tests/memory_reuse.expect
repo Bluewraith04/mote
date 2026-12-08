@@ -1,0 +1,5 @@
+start
+test "scratch alloc alignment mark reset clear and chained growth"
+passed
+test "list bytes map and set capacity reuse"
+passed

@@ -36,6 +36,8 @@ pub enum Kind {
     Optional(TypeId),
     /// A union: a type-id word and a payload word.
     Pair,
+    /// A trait object: a vtable pointer and a data word.
+    TraitObj,
     /// `[T; N]`, inline.
     FixedArray(TypeId, u32),
     /// A reference object with the given fields.
@@ -84,6 +86,8 @@ pub enum Slot {
     Enum { offset: u32, ty: TypeId },
     /// A union pair whose payload is a reference when its type id says so.
     Pair(u32),
+    /// A trait object whose data word is a reference when its vtable says so.
+    TraitObj(u32),
     /// `count` values of `ty`, `stride` bytes apart.
     Repeat { offset: u32, count: u32, stride: u32, ty: TypeId },
 }
@@ -94,6 +98,7 @@ impl Slot {
             Slot::Ref(offset) => Slot::Ref(offset + by),
             Slot::Enum { offset, ty } => Slot::Enum { offset: offset + by, ty },
             Slot::Pair(offset) => Slot::Pair(offset + by),
+            Slot::TraitObj(offset) => Slot::TraitObj(offset + by),
             Slot::Repeat { offset, count, stride, ty } => Slot::Repeat { offset: offset + by, count, stride, ty },
         }
     }

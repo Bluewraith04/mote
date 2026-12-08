@@ -188,7 +188,7 @@ fn built_program_prints(library: &str, source: &str) -> String {
 #[test]
 fn core_fs_a_built_program_links_the_archive_and_reads_a_file() {
     let data = std::env::temp_dir().join(format!("mote-fs-built-{}.txt", std::process::id()));
-    let source = format!("import {{ read_string, write_string }} from fs\n\nfn main() -> Result<Null, Error> {{\n    write_string(\"{0}\", \"stored\")?\n    println(read_string(\"{0}\")?)\n    return Ok(null)\n}}\n", mote_packages::shown(&data));
+    let source = format!("import {{ read_string, write_string }} from fs\n\nfn main() -> Result<Null, StdError> {{\n    write_string(\"{0}\", \"stored\")?\n    println(read_string(\"{0}\")?)\n    return Ok(null)\n}}\n", mote_packages::shown(&data));
     assert_eq!(built_program_prints("fs", &source), "stored\n");
     fs::remove_file(data).unwrap();
 }
@@ -204,7 +204,7 @@ fn core_env_a_built_program_links_the_archive_and_reads_the_environment() {
     let probe = "HOME";
     #[cfg(target_os = "windows")]
     let probe = "USERPROFILE";
-    let source = format!("import {{ get, set }} from env\n\nfn main() -> Result<Null, Error> {{\n    set(\"MOTE_ENV_BUILT\", \"yes\")?\n    println(get(\"MOTE_ENV_BUILT\")!)\n    println(get(\"{probe}\") != null)\n    return Ok(null)\n}}\n");
+    let source = format!("import {{ get, set }} from env\n\nfn main() -> Result<Null, StdError> {{\n    set(\"MOTE_ENV_BUILT\", \"yes\")?\n    println(get(\"MOTE_ENV_BUILT\")!)\n    println(get(\"{probe}\") != null)\n    return Ok(null)\n}}\n");
     assert_eq!(built_program_prints("env", &source), "yes\ntrue\n");
 }
 
@@ -215,7 +215,7 @@ fn core_random_the_tests_of_the_library_pass() {
 
 #[test]
 fn core_random_a_built_program_links_the_archive_and_draws_bytes() {
-    let source = "import { Random, system_bytes } from random\n\nfn main() -> Result<Null, Error> {\n    let bytes = system_bytes(12)?\n    println(bytes.len())\n    var random = Random.seeded(0)\n    println(random.next_bits())\n    return Ok(null)\n}\n";
+    let source = "import { Random, system_bytes } from random\n\nfn main() -> Result<Null, StdError> {\n    let bytes = system_bytes(12)?\n    println(bytes.len())\n    var random = Random.seeded(0)\n    println(random.next_bits())\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("random", source), "12\n5987356902031041503\n");
 }
 
@@ -226,7 +226,7 @@ fn core_term_the_tests_of_the_library_pass() {
 
 #[test]
 fn core_term_a_built_program_links_the_archive_and_reads_a_key() {
-    let source = "import { Pty } from term\n\nfn main() -> Result<Null, Error> {\n    let pty = Pty.open()?\n    var terminal = pty.terminal()\n    terminal.raw()?\n    pty.send(\"\\u{1b}[1;5A\")?\n    let event = terminal.read_event(1000)?\n    println(event!)\n    terminal.close()?\n    pty.close()?\n    return Ok(null)\n}\n";
+    let source = "import { Pty } from term\n\nfn main() -> Result<Null, StdError> {\n    let pty = Pty.open()?\n    var terminal = pty.terminal()\n    terminal.raw()?\n    pty.send(\"\\u{1b}[1;5A\")?\n    let event = terminal.read_event(1000)?\n    println(event!)\n    terminal.close()?\n    pty.close()?\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("term", source), "Ctrl+Up\n");
 }
 
@@ -245,7 +245,7 @@ fn core_tile_the_builder_tests_pass() {
 
 #[test]
 fn core_tile_a_built_program_runs_a_loop_on_a_pseudo_terminal() {
-    let source = "import { Pty } from term\nimport { Input, Next, Options, View, run } from tile\n\nfn main() -> Result<Null, Error> {\n    let pty = Pty.open()?\n    pty.resize(3, 10)?\n    pty.send(\"q\")?\n    let seen = run(pty.terminal(), 0, |n: Int| View.text(\"n=${n}\"), |n: Int, input: Input| Next.Quit(n + 1), Options {})?\n    println(seen)\n    pty.close()?\n    return Ok(null)\n}\n";
+    let source = "import { Pty } from term\nimport { Input, Next, Options, View, run } from tile\n\nfn main() -> Result<Null, StdError> {\n    let pty = Pty.open()?\n    pty.resize(3, 10)?\n    pty.send(\"q\")?\n    let seen = run(pty.terminal(), 0, |n: Int| View.text(\"n=${n}\"), |n: Int, input: Input| Next.Quit(n + 1), Options {})?\n    println(seen)\n    pty.close()?\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("term", source), "1\n");
 }
 
@@ -255,35 +255,13 @@ fn core_net_the_tests_of_the_library_pass() {
 }
 
 #[test]
-fn core_doc_the_tests_of_the_library_pass() {
-    library_passes("doc");
-}
-
-#[test]
-fn core_doc_a_built_program_links_the_archive_and_writes_html() {
-    let source = "import doc\nimport Node from doc\n\nfn main() -> Result<Null, Error> {\n    let node = doc.p([\"a < b\"], class_name=\"lead\")\n    let again = Node.from_bytes(node.bytes())?\n    println(again.to_html())\n    return Ok(null)\n}\n";
-    assert_eq!(built_program_prints("doc", source), "<p class=\"lead\">a &lt; b</p>\n");
-}
-
-#[test]
-fn core_markdown_the_tests_of_the_library_pass() {
-    library_passes("markdown");
-}
-
-#[test]
-fn core_markdown_a_built_program_links_both_archives_and_renders_text() {
-    let source = "import { parse, render, to_markdown } from markdown\n\nfn main() -> Result<Null, Error> {\n    println(render(\"# Hi\\n\\nsome *text*\")?)\n    let root = parse(\"- a\\n- b\")?\n    println(to_markdown(root))\n    return Ok(null)\n}\n";
-    assert_eq!(built_program_prints("markdown", source), "<h1>Hi</h1><p>some <em>text</em></p>\n- a\n- b\n\n");
-}
-
-#[test]
 fn core_toml_the_tests_of_the_library_pass() {
     library_passes("toml");
 }
 
 #[test]
 fn core_toml_a_built_program_links_the_archive_and_reads_toml() {
-    let source = "import { parse } from toml\n\nfn main() -> Result<Null, Error> {\n    let table = parse(\"name = \\\"mote\\\"\\n[build]\\njobs = 4\\n\")?\n    println(table.get(\"build\")!.get(\"jobs\")!.as_int()!)\n    println(table.to_text()?)\n    return Ok(null)\n}\n";
+    let source = "import { parse } from toml\n\nfn main() -> Result<Null, StdError> {\n    let table = parse(\"name = \\\"mote\\\"\\n[build]\\njobs = 4\\n\")?\n    println(table.get(\"build\")!.get(\"jobs\")!.as_int()!)\n    println(table.to_text()?)\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("toml", source), "4\nname = \"mote\"\n\n[build]\njobs = 4\n\n");
 }
 
@@ -294,7 +272,7 @@ fn core_yaml_the_tests_of_the_library_pass() {
 
 #[test]
 fn core_yaml_a_built_program_links_the_archive_and_reads_yaml() {
-    let source = "import { parse, to_text } from yaml\n\nfn main() -> Result<Null, Error> {\n    let doc = parse(\"name: mote\\nsteps:\\n  - build\\n  - test\\n\")?\n    println(doc.get(\"steps\")!.at(1)!.as_text()!)\n    println(to_text(doc)?)\n    return Ok(null)\n}\n";
+    let source = "import { parse, to_text } from yaml\n\nfn main() -> Result<Null, StdError> {\n    let doc = parse(\"name: mote\\nsteps:\\n  - build\\n  - test\\n\")?\n    println(doc.get(\"steps\")!.at(1)!.as_text()!)\n    println(to_text(doc)?)\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("yaml", source), "test\nname: mote\nsteps:\n- build\n- test\n\n");
 }
 
@@ -308,9 +286,9 @@ fn core_process_a_built_program_links_the_archive_and_runs_a_child() {
     let built = script("build-std-libs.sh", &["env"], &[]);
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     #[cfg(not(target_os = "windows"))]
-    let source = "import { command } from process\n\nfn main() -> Result<Null, Error> {\n    let out = command(\"echo\").arg(\"from a child\").set_env(\"A\", \"b\").output()?\n    print(out.stdout_string()!)\n    println(out.status.code()!)\n    return Ok(null)\n}\n";
+    let source = "import { command } from process\n\nfn main() -> Result<Null, StdError> {\n    let out = command(\"echo\").arg(\"from a child\").set_env(\"A\", \"b\").output()?\n    print(out.stdout_string()!)\n    println(out.status.code()!)\n    return Ok(null)\n}\n";
     #[cfg(target_os = "windows")]
-    let source = "import { command } from process\n\nfn main() -> Result<Null, Error> {\n    let out = command(\"cmd\").arg(\"/c\").arg(\"echo from a child\").set_env(\"A\", \"b\").output()?\n    print(out.stdout_string()!)\n    println(out.status.code()!)\n    return Ok(null)\n}\n";
+    let source = "import { command } from process\n\nfn main() -> Result<Null, StdError> {\n    let out = command(\"cmd\").arg(\"/c\").arg(\"echo from a child\").set_env(\"A\", \"b\").output()?\n    print(out.stdout_string()!)\n    println(out.status.code()!)\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("process", source).replace("\r\n", "\n"), "from a child\n0\n");
 }
 
@@ -321,7 +299,7 @@ fn core_signal_the_tests_of_the_library_pass() {
 
 #[test]
 fn core_signal_a_built_program_links_the_archive_and_receives_a_signal() {
-    let source = "import { Signal, pid, send, subscribe } from signal\n\nfn main() -> Result<Null, Error> {\n    let sub = subscribe([Signal.User1])?\n    send(pid(), Signal.User1)?\n    println(sub.next()!.number())\n    sub.close()?\n    return Ok(null)\n}\n";
+    let source = "import { Signal, pid, send, subscribe } from signal\n\nfn main() -> Result<Null, StdError> {\n    let sub = subscribe([Signal.User1])?\n    send(pid(), Signal.User1)?\n    println(sub.next()!.number())\n    sub.close()?\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("signal", source), "10\n");
 }
 
@@ -332,13 +310,13 @@ fn core_regex_the_tests_of_the_library_pass() {
 
 #[test]
 fn core_regex_a_built_program_links_the_archive_and_matches() {
-    let source = "import { Regex } from regex\n\nfn main() -> Result<Null, Error> {\n    let re = Regex.new(\"(?P<k>[a-z]+)=(?P<v>[0-9]+)\")?\n    let found = re.captures(\"size=42\")!\n    println(found.named(\"v\")!)\n    println(re.replace_all(\"a=1 b=2\", \"$v:$k\"))\n    re.close()?\n    return Ok(null)\n}\n";
+    let source = "import { Regex } from regex\n\nfn main() -> Result<Null, StdError> {\n    let re = Regex.new(\"(?P<k>[a-z]+)=(?P<v>[0-9]+)\")?\n    let found = re.captures(\"size=42\")!\n    println(found.named(\"v\")!)\n    println(re.replace_all(\"a=1 b=2\", \"$v:$k\"))\n    re.close()?\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("regex", source), "42\n1:a 2:b\n");
 }
 
 #[test]
 fn core_net_a_built_program_links_the_archive_and_talks_over_a_socket() {
-    let source = "import { TcpListener, TcpStream } from net.socket\n\nfn main() -> Result<Null, Error> {\n    let listener = TcpListener.bind(\"127.0.0.1\", 0)?\n    let port = listener.port()?\n    let server = spawn {\n        let stream = listener.accept()!\n        stream.write_string(\"hi\")!\n        stream.close()!\n        return 0\n    }\n    let client = TcpStream.connect(\"localhost\", port)?\n    let bytes = client.read_all()?\n    println(String.from_bytes(bytes)!)\n    server.await()?\n    client.close()?\n    listener.close()?\n    return Ok(null)\n}\n";
+    let source = "import { TcpListener, TcpStream } from net.socket\n\nfn main() -> Result<Null, StdError> {\n    let listener = TcpListener.bind(\"127.0.0.1\", 0)?\n    let port = listener.port()?\n    let server = spawn {\n        let stream = listener.accept()!\n        stream.write_string(\"hi\")!\n        stream.close()!\n        return 0\n    }\n    let client = TcpStream.connect(\"localhost\", port)?\n    let bytes = client.read_all()?\n    println(String.from_bytes(bytes)!)\n    server.await()?\n    client.close()?\n    listener.close()?\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("net", source), "hi\n");
 }
 
@@ -346,7 +324,7 @@ fn core_net_a_built_program_links_the_archive_and_talks_over_a_socket() {
 fn core_net_a_built_program_links_the_tls_archive_and_shakes_hands() {
     let tests = std::fs::read_to_string(root().join("mote_std/net/tests/keys.mote")).unwrap();
     let keys = tests.strip_prefix("import join from std.string\n").unwrap();
-    let main = "import { join } from std.string\nimport { TcpListener } from net.socket\nimport { TlsAcceptor, TlsStream } from net.tls\n\nfn main() -> Result<Null, Error> {\n    let acceptor = TlsAcceptor.new(certificate(), private_key())?\n    let listener = TcpListener.bind(\"127.0.0.1\", 0)?\n    let port = listener.port()?\n    let server = spawn {\n        let secure = acceptor.accept(listener.accept()!)!\n        let got = secure.read(16)!\n        secure.write(got)!\n        secure.close()!\n        return 0\n    }\n    let client = TlsStream.connect_trusting(\"localhost\", port, authority())?\n    client.write_string(\"secret\")?\n    println(String.from_bytes(client.read_all()?)!)\n    server.await()?\n    client.close()?\n    listener.close()?\n    return Ok(null)\n}\n\n";
+    let main = "import { join } from std.string\nimport { TcpListener } from net.socket\nimport { TlsAcceptor, TlsStream } from net.tls\n\nfn main() -> Result<Null, StdError> {\n    let acceptor = TlsAcceptor.new(certificate(), private_key())?\n    let listener = TcpListener.bind(\"127.0.0.1\", 0)?\n    let port = listener.port()?\n    let server = spawn {\n        let secure = acceptor.accept(listener.accept()!)!\n        let got = secure.read(16)!\n        secure.write(got)!\n        secure.close()!\n        return 0\n    }\n    let client = TlsStream.connect_trusting(\"localhost\", port, authority())?\n    client.write_string(\"secret\")?\n    println(String.from_bytes(client.read_all()?)!)\n    server.await()?\n    client.close()?\n    listener.close()?\n    return Ok(null)\n}\n\n";
     assert_eq!(built_program_prints("net", &format!("{main}{keys}")), "secret\n");
 }
 
@@ -367,7 +345,7 @@ fn core_compress_the_tests_of_the_library_pass() {
 
 #[test]
 fn core_compress_a_built_program_links_the_archive_and_round_trips() {
-    let source = "import { Format, compress, decompress } from compress\n\nfn main() -> Result<Null, Error> {\n    let packed = compress(Format.Gzip, \"hello hello hello hello\".bytes())?\n    println(packed.len())\n    println(String.from_bytes(decompress(Format.Gzip, packed)?)!)\n    return Ok(null)\n}\n";
+    let source = "import { Format, compress, decompress } from compress\n\nfn main() -> Result<Null, StdError> {\n    let packed = compress(Format.Gzip, \"hello hello hello hello\".bytes())?\n    println(packed.len())\n    println(String.from_bytes(decompress(Format.Gzip, packed)?)!)\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("compress", source), "28\nhello hello hello hello\n");
 }
 
@@ -381,21 +359,13 @@ fn core_pane_the_layout_tests_pass() {
 
 #[test]
 fn core_pane_a_built_program_links_the_archive_and_lays_out_a_view() {
-    let source = "import doc\nimport { layout } from pane\n\nfn main() -> Result<Null, Error> {\n    let row = doc.el(\"row\", [\n        doc.el(\"box\", id=\"b\", attrs=[(\"width\", \"100\")]),\n        doc.el(\"spacer\")\n    ])\n    let result = layout(row, 300, 50)?\n    let area = result.area(\"b\")!\n    println(\"${area.w}x${area.h}\")\n    return Ok(null)\n}\n";
+    let source = "import { box, hstack, lay_out, spacer } from pane\n\nfn main() -> Result<Null, StdError> {\n    let row = hstack([\n        box([]).id(\"b\").width(100),\n        spacer()\n    ])\n    let result = lay_out(row, 300, 50)?\n    let area = result.area(\"b\")!\n    println(\"${area.w}x${area.h}\")\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("pane", source), "100x0\n");
 }
 
 #[test]
 fn core_pane_the_window_tests_pass() {
     let output = script("test-core.sh", &["pane", "--", "window"], &[("MOTE", &mote())]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
-    assert!(stdout.contains("0 failed"), "{stdout}");
-}
-
-#[test]
-fn core_pane_the_pipeline_tests_pass() {
-    let output = script("test-core.sh", &["pane", "--", "pipelines"], &[("MOTE", &mote())]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
     assert!(stdout.contains("0 failed"), "{stdout}");
@@ -411,7 +381,7 @@ fn core_pane_the_builder_tests_pass() {
 
 #[test]
 fn core_pane_a_built_program_runs_a_headless_window_through_the_linked_init() {
-    let source = "import doc\nimport Node from doc\nimport { Event, Next, Window } from pane\n\nfn view(count: Int) -> Node {\n    return doc.el(\"box\", id=\"b\")\n}\n\nfn step(count: Int, event: Event) -> Next<Int> {\n    return Next.Continue(count + 1)\n}\n\nfn main() -> Result<Null, Error> {\n    var window = Window.headless(200, 100)\n    window.inject(Event.Click(null, 5, 5, 0))\n    window.inject(Event.Key(65))\n    let count = window.run(0, view, step)!\n    println(count)\n    println(window.frames.len())\n    window.close()\n    return Ok(null)\n}\n";
+    let source = "import { box, Element, Event, simple_app, Window } from pane\n\nfn view(_count: Int) -> Element {\n    return box([]).id(\"b\")\n}\n\nfn step(var count: Int, _event: Event) -> Bool {\n    count += 1\n    return true\n}\n\nfn main() -> Result<Null, StdError> {\n    var window = Window.headless(200, 100)\n    window.inject(Event.Click(null, 5, 5, 0))\n    window.inject(Event.Key(65))\n    let count = simple_app(\"Test\", 0, view).on_event(step).run_in(window)!\n    println(count)\n    println(window.frames.len())\n    window.close()\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("pane", source), "2\n3\n");
 }
 
@@ -422,7 +392,7 @@ fn core_args_the_tests_of_the_library_pass() {
 
 #[test]
 fn core_args_a_built_program_reads_its_arguments_and_writes_its_usage() {
-    let source = "import { Args, Flag, flag, from_env, usage_text } from args\n\n/// Counts words.\nclass Opts: (Args) {\n    /// How many.\n    count: Int\n    loud: Bool\n\n    fn flags() -> List<Flag> { return [flag(\"count\").short(\"n\").default_to(\"3\")] }\n}\n\nfn main() -> Result<Null, Error> {\n    let opts = from_env<Opts>()?\n    println(opts.count)\n    println(opts.loud)\n    print(usage_text<Opts>(\"count\")?)\n    return Ok(null)\n}\n";
+    let source = "import { Args, Flag, flag, from_env, usage_text } from args\n\n/// Counts words.\nclass Opts: (Args) {\n    /// How many.\n    count: Int\n    loud: Bool\n\n    fn flags() -> List<Flag> { return [flag(\"count\").short(\"n\").default_to(\"3\")] }\n}\n\nfn main() -> Result<Null, StdError> {\n    let opts = from_env<Opts>()?\n    println(opts.count)\n    println(opts.loud)\n    print(usage_text<Opts>(\"count\")?)\n    return Ok(null)\n}\n";
     let usage = "Usage: count [OPTIONS]\n\nCounts words.\n\nOptions:\n  -n, --count <INT>  How many. [default: 3]\n      --loud\n  -h, --help         Show this help\n";
     assert_eq!(built_program_prints("args", source), format!("3\nfalse\n{usage}"));
 }
@@ -434,7 +404,7 @@ fn core_sqlite_the_tests_of_the_library_pass() {
 
 #[test]
 fn core_sqlite_a_built_program_links_the_archive_and_queries() {
-    let source = "import { Database, Value } from sqlite\n\nfn main() -> Result<Null, Error> {\n    let db = Database.memory()?\n    db.execute_batch(\"CREATE TABLE t (k TEXT, n INTEGER)\")?\n    db.execute(\"INSERT INTO t VALUES (?, ?)\", [Value.Text(\"one\"), Value.Integer(1)])?\n    let found = db.query_row(\"SELECT k, n FROM t\")?\n    let row = found!\n    println(row.get(0).as_text()!)\n    println(row.get(1).as_int()!)\n    db.close()?\n    return Ok(null)\n}\n";
+    let source = "import { Database, Value } from sqlite\n\nfn main() -> Result<Null, StdError> {\n    let db = Database.memory()?\n    db.execute_batch(\"CREATE TABLE t (k TEXT, n INTEGER)\")?\n    db.execute(\"INSERT INTO t VALUES (?, ?)\", [Value.Text(\"one\"), Value.Integer(1)])?\n    let found = db.query_row(\"SELECT k, n FROM t\")?\n    let row = found!\n    println(row.get(0).as_text()!)\n    println(row.get(1).as_int()!)\n    db.close()?\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("sqlite", source), "one\n1\n");
 }
 
@@ -449,7 +419,7 @@ fn core_archive_a_built_program_links_the_archives_and_packs_entries() {
         let built = script("build-std-libs.sh", &[library], &[]);
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     }
-    let source = "import { Entry, Format, read, write } from archive\n\nfn main() -> Result<Null, Error> {\n    let packed = write(Format.TarGz, [Entry.file(\"a.txt\", \"hello\".bytes()), Entry.directory(\"d\")])?\n    let entries = read(Format.TarGz, packed)?\n    println(entries.len())\n    println(entries.get(0).text()!)\n    let zipped = read(Format.Zip, write(Format.Zip, entries)?)?\n    println(zipped.get(1).path)\n    return Ok(null)\n}\n";
+    let source = "import { Entry, Format, read, write } from archive\n\nfn main() -> Result<Null, StdError> {\n    let packed = write(Format.TarGz, [Entry.file(\"a.txt\", \"hello\".bytes()), Entry.directory(\"d\")])?\n    let entries = read(Format.TarGz, packed)?\n    println(entries.len())\n    println(entries.get(0).text()!)\n    let zipped = read(Format.Zip, write(Format.Zip, entries)?)?\n    println(zipped.get(1).path)\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("archive", source), "2\nhello\nd\n");
 }
 
@@ -460,7 +430,7 @@ fn core_crypto_the_tests_of_the_library_pass() {
 
 #[test]
 fn core_crypto_a_built_program_links_the_archive_and_hashes() {
-    let source = "import { Algorithm, hash_text, hmac } from crypto\n\nfn main() -> Result<Null, Error> {\n    println(hash_text(Algorithm.Sha256, \"abc\"))\n    println(hmac(Algorithm.Sha256, \"Jefe\".bytes(), \"what do ya want for nothing?\".bytes()).to_hex())\n    return Ok(null)\n}\n";
+    let source = "import { Algorithm, hash_text, hmac } from crypto\n\nfn main() -> Result<Null, StdError> {\n    println(hash_text(Algorithm.Sha256, \"abc\"))\n    println(hmac(Algorithm.Sha256, \"Jefe\".bytes(), \"what do ya want for nothing?\".bytes()).to_hex())\n    return Ok(null)\n}\n";
     assert_eq!(built_program_prints("crypto", source), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843\n");
 }
 
@@ -583,8 +553,18 @@ fn core_layout_lib_mote_holds_only_reexports() {
     let mut problems = Vec::new();
     for (library, _) in core_sources() {
         let text = fs::read_to_string(root().join("mote_std").join(&library).join("src/lib.mote")).unwrap();
+        let mut in_import = false;
         for (at, line) in text.lines().enumerate() {
             let line = line.trim();
+            // A `pub import {` may list its names on the lines up to its `}`.
+            if in_import {
+                in_import = !line.starts_with('}');
+                continue;
+            }
+            if line.starts_with("pub import ") && line.ends_with('{') {
+                in_import = true;
+                continue;
+            }
             if !(line.is_empty() || line.starts_with("//") || line.starts_with("pub import ")) {
                 problems.push(format!("mote_std/{library}/src/lib.mote:{}: {line}", at + 1));
             }

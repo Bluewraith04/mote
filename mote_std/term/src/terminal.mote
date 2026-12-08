@@ -6,7 +6,7 @@ import { term_is_tty, term_size, term_raw, term_restore, term_read, term_write }
 import { END_OF_INPUT, SAVED_SIZE, failure } from ._support
 import decode from ._decode
 import { clear_screen, disable_mouse, enable_mouse, enter_alternate_screen, hide_cursor, leave_alternate_screen, move_to, show_cursor } from .screen
-import Span from .style
+import StyledSpan from .style
 
 /// The rows and columns of a terminal.
 pub struct Size {
@@ -34,7 +34,7 @@ pub class Terminal: (Closeable) {
     pub fn is_tty(self) -> Bool { return term_is_tty(self.input) == 1 }
 
     /// The size of the terminal the output is.
-    pub fn size(self) -> Result<Size, Error> {
+    pub fn size(self) -> Result<Size, StdError> {
         let out: [Int] = [0; 4]
         let code = term_size(self.output, out)
         if code < 0 { return Err(failure(code, "terminal size")) }
@@ -42,7 +42,7 @@ pub class Terminal: (Closeable) {
     }
 
     /// Turns off echo, line editing and the signals keys raise, so each key arrives at once; `close` turns them back on.
-    pub fn raw(self) -> Result<Null, Error> {
+    pub fn raw(self) -> Result<Null, StdError> {
         if self.raw_on.swap(1) == 1 { return Ok(null) }
         let code = term_raw(self.input, self.saved)
         if code < 0 {
@@ -53,7 +53,7 @@ pub class Terminal: (Closeable) {
     }
 
     /// Writes text, escape sequences included.
-    pub fn write(self, text: String) -> Result<Null, Error> {
+    pub fn write(self, text: String) -> Result<Null, StdError> {
         let bytes = text.bytes()
         let code = term_write(self.output, bytes, bytes.len())
         if code < 0 { return Err(failure(code, "terminal output")) }
@@ -61,25 +61,25 @@ pub class Terminal: (Closeable) {
     }
 
     /// Writes a styled span, then returns the style to the terminal's own.
-    pub fn print(self, span: Span) -> Result<Null, Error> { return self.write(span.to_string()) }
+    pub fn print(self, span: StyledSpan) -> Result<Null, StdError> { return self.write(span.to_string()) }
 
     /// Clears the screen and puts the cursor at the top left.
-    pub fn clear(self) -> Result<Null, Error> { return self.write(clear_screen()) }
+    pub fn clear(self) -> Result<Null, StdError> { return self.write(clear_screen()) }
 
     /// Puts the cursor at a row and a column counted from 0.
-    pub fn goto(self, row: Int, col: Int) -> Result<Null, Error> { return self.write(move_to(row, col)) }
+    pub fn goto(self, row: Int, col: Int) -> Result<Null, StdError> { return self.write(move_to(row, col)) }
 
     /// Shows or hides the cursor.
-    pub fn cursor(self, visible: Bool) -> Result<Null, Error> { return self.write(if visible { show_cursor() } else { hide_cursor() }) }
+    pub fn cursor(self, visible: Bool) -> Result<Null, StdError> { return self.write(if visible { show_cursor() } else { hide_cursor() }) }
 
     /// Enters or leaves the alternate screen, which leaves the user's screen as it was.
-    pub fn alternate_screen(self, on: Bool) -> Result<Null, Error> { return self.write(if on { enter_alternate_screen() } else { leave_alternate_screen() }) }
+    pub fn alternate_screen(self, on: Bool) -> Result<Null, StdError> { return self.write(if on { enter_alternate_screen() } else { leave_alternate_screen() }) }
 
     /// Asks the terminal to report the mouse, or to stop.
-    pub fn mouse(self, on: Bool) -> Result<Null, Error> { return self.write(if on { enable_mouse() } else { disable_mouse() }) }
+    pub fn mouse(self, on: Bool) -> Result<Null, StdError> { return self.write(if on { enable_mouse() } else { disable_mouse() }) }
 
     /// The next key or mouse event, or null when `timeout_ms` passes first (a negative time waits for ever). An `Err` at the end of the input.
-    pub fn read_event(var self, timeout_ms: Int) -> Result<Event?, Error> {
+    pub fn read_event(var self, timeout_ms: Int) -> Result<Event?, StdError> {
         while true {
             if self.pending.len() > 0 {
                 let step = decode(self.pending.to_array(), 0, false)
@@ -94,7 +94,7 @@ pub class Terminal: (Closeable) {
             if lone_escape && (wait < 0 || wait > 30) { wait = 30 }
             let buffer: [UInt8] = [0; 256]
             let got = term_read(self.input, buffer, wait)
-            if got == END_OF_INPUT { return Err(Error.new(ErrorKind.Other, "terminal input: end of input")) }
+            if got == END_OF_INPUT { return Err(StdError.new(ErrorKind.Other, "terminal input: end of input")) }
             if got < 0 { return Err(failure(got, "terminal input")) }
             if got == 0 {
                 if lone_escape {
@@ -111,7 +111,7 @@ pub class Terminal: (Closeable) {
     }
 
     /// Restores the mode before `raw`; a terminal that was not made raw is left as it is.
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         if self.raw_on.swap(0) == 0 { return Ok(null) }
         let code = term_restore(self.input, self.saved)
         if code < 0 { return Err(failure(code, "restoring the terminal")) }

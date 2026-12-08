@@ -6,6 +6,7 @@ use crate::check::FnCx;
 use crate::comptime;
 use crate::cx::{Progress, Cx};
 use crate::defs::{Bound, DefId, DefKind, ModuleId, Resolved};
+use crate::ide::RefTarget;
 use crate::types::{BuiltinTy, ConstArg, ConstExpr, ConstVal, FnParam, GenericArg, GenericArg as TypeOrConstArg, IntTy, TyId};
 
 /// The names a type is written against: its module, generic parameters and `Self`.
@@ -220,11 +221,12 @@ impl Cx<'_> {
                 }
                 self.program.types.fixed_array_arg(element, len_arg)
             }
-            TypeKind::Function { send, params, ret } => {
+            TypeKind::Function { send, extern_c, params, ret } => {
                 let params = params.iter().map(|param| FnParam { ty: self.lower_type_with(scope, f.as_deref_mut(), param.ty), is_var: param.is_var }).collect();
                 let ret = self.lower_type_with(scope, f, *ret);
-                self.program.types.function(params, ret, *send)
+                self.program.types.function_with_abi(params, ret, *send, *extern_c)
             }
+            TypeKind::TraitObj { path, args, send } => self.lower_trait_obj(scope, f, path, args, *send, span),
             TypeKind::Union(members) => {
                 if let Some(&member) = members.iter().find(|&&member| matches!(ast[member].kind, TypeKind::Nullable(_))) {
                     self.error(ast[member].span, "a union member is not an optional; write `(A | B)?`");
@@ -240,6 +242,34 @@ impl Cx<'_> {
             TypeKind::Paren(inner) => self.lower_type_with(scope, f, *inner),
             TypeKind::Error => TyId::ERROR,
         }
+    }
+
+    fn lower_trait_obj(&mut self, scope: &Scope, mut f: Option<&mut FnCx>, path: &ast::Path, written: &[ast::GenericArg], send: bool, span: Span) -> TyId {
+        let last = path.segments.last().expect("a path has a segment");
+        let Some(Resolved::Def(def)) = self.resolve_path(scope.module, path) else {
+            return TyId::ERROR;
+        };
+        if !matches!(self.program.defs[def].kind, DefKind::Trait(_)) {
+            self.error(path.span, format!("`{}` is not a trait", self.text(last.name)));
+            return TyId::ERROR;
+        }
+        let arity = match &self.program.defs[def].kind {
+            DefKind::Trait(item) => item.generics.len(),
+            _ => 0,
+        };
+        let name = self.text(last.name);
+        if written.len() != arity {
+            let message = match (written.len(), arity) {
+                (0, _) => format!("write the type arguments of `{name}`"),
+                (_, 0) => format!("`{name}` takes no type arguments"),
+                (_, 1) => format!("`{name}` takes 1 type argument"),
+                (_, count) => format!("`{name}` takes {count} type arguments"),
+            };
+            self.error(span, message);
+            return TyId::ERROR;
+        }
+        let args: Vec<GenericArg> = written.iter().map(|arg| self.lower_generic_arg_with(scope, f.as_deref_mut(), arg)).collect();
+        self.program.types.trait_obj(def, args, send)
     }
 
     /// The trait a bound or a trait list names.
@@ -290,6 +320,14 @@ impl Cx<'_> {
         Some(Bound { def, args })
     }
 
+    pub(crate) fn record_resolved(&mut self, span: Span, resolved: Resolved) {
+        let target = match resolved {
+            Resolved::Def(d) => RefTarget::Def(d),
+            Resolved::Module(m) => RefTarget::Module(m),
+        };
+        self.record_ref(span, target);
+    }
+
     /// Follows a dotted name through modules; reports what it cannot find.
     pub(crate) fn resolve_path(&mut self, module: ModuleId, path: &ast::Path) -> Option<Resolved> {
         let first = path.segments[0];
@@ -297,6 +335,7 @@ impl Cx<'_> {
             self.error(first.span, format!("unknown name `{}`", self.text(first.name)));
             return None;
         };
+        self.record_resolved(first.span, resolved);
         for segment in &path.segments[1..] {
             let Resolved::Module(target) = resolved else {
                 self.error(segment.span, format!("`{}` does not follow a module", self.text(segment.name)));
@@ -307,6 +346,7 @@ impl Cx<'_> {
                 return None;
             };
             resolved = next;
+            self.record_resolved(segment.span, resolved);
         }
         Some(resolved)
     }

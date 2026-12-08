@@ -1,11 +1,33 @@
 // A window, real or headless, that shows layouts and gives back the events sent to it.
-import Node from doc
 import { Port, PortMode } from std.port
-import { Event, Next } from .event
-import { Layout, layout } from .layout
-import Routes from .routes
-import { pane_close, pane_headless, pane_inject, pane_open, pane_present } from ._lib
+import Event from .event
+import Layout from .layout
+import { pane_close, pane_headless, pane_inject, pane_native_handle, pane_open, pane_open_raw, pane_set_relative_mouse } from ._lib
 import { decode, encode, words_of } from ._wire
+
+pub const NATIVE_WIN32: Int = 1
+pub const NATIVE_X11: Int = 2
+pub const NATIVE_WAYLAND: Int = 3
+
+/// Native OS window handle and current framebuffer pixel dimensions.
+pub struct NativeHandle {
+    pub kind: Int
+    pub display: Int
+    pub window: Int
+    pub pixel_width: Int
+    pub pixel_height: Int
+}
+
+/// Sendable handle for waking a window event loop from another task.
+pub class Waker {
+    handle: Int
+
+    /// Pushes a `Wake` event into the window's port; false if closed or full.
+    pub fn wake(self) -> Bool {
+        if self.handle == 0 { return false }
+        return pane_inject(self.handle, encode(words_of(Event.Wake))) == 0
+    }
+}
 
 /// A window, real or headless, that shows layouts and gives back the events sent to it.
 pub class Window {
@@ -18,15 +40,41 @@ pub class Window {
     var events: Receiver<[UInt8]>
 
     /// Opens a window of `width` by `height` pixels; only one can be open at a time.
-    pub fn open(width: Int, height: Int, title: String) -> Result<Window, Error> {
+    pub fn open(width: Int, height: Int, title: String) -> Result<Window, StdError> {
         let (end, events) = Port.open(PortMode.Queue(256))
         let error: [UInt8] = [0; 256]
         let handle = pane_open(width, height, title, end, error)
         if handle < 0 {
             let message = String.from_bytes(error.slice(0, 0 - handle - 1))
-            return Err(Error.new(ErrorKind.Other, "pane: " + (if message == null { "window failed" } else { message })))
+            return Err(StdError.new(ErrorKind.Other, "pane: " + (if message == null { "window failed" } else { message })))
         }
         return Ok(Window { width: width, height: height, last: null, frames: [], handle: handle, screen: true, events: events })
+    }
+
+    /// Opens a raw window without an SDL 2D renderer, for external GPU surface rendering.
+    pub fn open_raw(width: Int, height: Int, title: String) -> Result<Window, StdError> {
+        let (end, events) = Port.open(PortMode.Queue(256))
+        let error: [UInt8] = [0; 256]
+        let handle = pane_open_raw(width, height, title, end, error)
+        if handle < 0 {
+            let message = String.from_bytes(error.slice(0, 0 - handle - 1))
+            return Err(StdError.new(ErrorKind.Other, "pane: " + (if message == null { "window failed" } else { message })))
+        }
+        return Ok(Window { width: width, height: height, last: null, frames: [], handle: handle, screen: true, events: events })
+    }
+
+    /// Returns the native OS window handle and pixel size, or null for headless/closed windows.
+    pub fn native_handle(self) -> NativeHandle? {
+        if self.handle == 0 || !self.screen { return null }
+        var out: [Int] = [0; 5]
+        if pane_native_handle(self.handle, out) < 0 { return null }
+        return NativeHandle {
+            kind: out[0],
+            display: out[1],
+            window: out[2],
+            pixel_width: out[3],
+            pixel_height: out[4],
+        }
     }
 
     /// A window with no screen: it keeps every layout it is shown in `frames` and gives back only the events sent with `inject`.
@@ -34,6 +82,11 @@ pub class Window {
         let (end, events) = Port.open(PortMode.Queue(256))
         let handle = pane_headless(end)
         return Window { width: width, height: height, last: null, frames: [], handle: handle, screen: false, events: events }
+    }
+
+    /// Returns a Sendable waker for this window.
+    pub fn waker(self) -> Waker {
+        return Waker { handle: self.handle }
     }
 
     /// Sends the window an event as if the user had caused it; false if its queue is full or closed.
@@ -72,33 +125,30 @@ pub class Window {
         return null
     }
 
-    /// Shows `view(state)` and passes each event to `update` until it quits or there are no more events; returns the last state.
-    pub fn run<S>(var self, initial: S, view: (S) -> Node, update: (S, Event) -> Next<S>) -> Result<S, Error> {
-        return self.drive(initial, view, |state: S, event: Event| -> Result<Next<S>, Error> { return Ok(update(state, event)) })
-    }
-
-    /// As `run`, but an event runs the pipeline `routes` has for it, and an event with none changes nothing (a `Close` with none quits).
-    pub fn run_routes<S>(var self, initial: S, view: (S) -> Node, routes: Routes) -> Result<S, Error> {
-        return self.drive(initial, view, |state: S, event: Event| -> Result<Next<S>, Error> { return routes.handle(state, event) })
-    }
-
-    fn drive<S>(var self, initial: S, view: (S) -> Node, update: (S, Event) -> Result<Next<S>, Error>) -> Result<S, Error> {
-        var state = initial
+    /// The next queued event without waiting; null when none is pending or the window is closed.
+    pub fn poll(var self) -> Event? {
         while true {
-            let shown = layout(view(state), self.width, self.height)?
-            self.present(shown)
-            let event = self.next()
-            if event == null { return Ok(state) }
-            let seen = match event {
-                Click(_, x, y, button) => Event.Click(shown.at(x, y), x, y, button)
-                _ => event
-            }
-            match update(state, seen)? {
-                Continue(next) => { state = next }
-                Quit(last) => { return Ok(last) }
+            let message = self.events.try_recv()
+            if message == null { return null }
+            let event = decode(message)
+            if event != null {
+                match event {
+                    Resized(w, h) => {
+                        self.width = w
+                        self.height = h
+                    }
+                    _ => {}
+                }
+                return event
             }
         }
-        return Ok(state)
+        return null
+    }
+
+    /// Captures the pointer and reports relative motion deltas; hides the cursor while enabled.
+    pub fn set_relative_mouse(var self, on: Bool) -> Bool {
+        if self.handle == 0 || !self.screen { return false }
+        return pane_set_relative_mouse(self.handle, if on { 1 } else { 0 }) == 0
     }
 
     /// Closes the window.

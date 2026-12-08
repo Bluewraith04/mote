@@ -28,6 +28,39 @@ impl SourceFile {
         let end = self.line_starts.get(index + 1).map_or(self.text.len(), |&next| next as usize);
         Some(self.text[start..end].trim_end_matches(['\n', '\r']))
     }
+
+    /// Returns 0-based `(line, utf16_col)` for a global byte offset within this file.
+    pub fn utf16_position(&self, offset: u32) -> Option<(u32, u32)> {
+        if offset < self.start || offset > self.span().end {
+            return None;
+        }
+        let rel = (offset - self.start) as usize;
+        let line_idx = self.line_starts.partition_point(|&start| (start as usize) <= rel).saturating_sub(1);
+        let line_start = *self.line_starts.get(line_idx)? as usize;
+        let mut end = rel.min(self.text.len());
+        while end > line_start && !self.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let utf16_col: u32 = self.text[line_start..end].chars().map(|ch| ch.len_utf16() as u32).sum();
+        Some((line_idx as u32, utf16_col))
+    }
+
+    /// Converts 0-based `(line, utf16_col)` back to a global byte offset within this file.
+    pub fn offset_from_utf16(&self, line: u32, col: u32) -> Option<u32> {
+        let line_idx = line as usize;
+        let start = *self.line_starts.get(line_idx)? as usize;
+        let raw_end = self.line_starts.get(line_idx + 1).map_or(self.text.len(), |&next| next as usize);
+        let content_end = start + self.text[start..raw_end].trim_end_matches(['\n', '\r']).len();
+        let mut units = 0u32;
+        for (byte_rel, ch) in self.text[start..content_end].char_indices() {
+            let w = ch.len_utf16() as u32;
+            if units >= col || units + w > col {
+                return Some(self.start + (start + byte_rel) as u32);
+            }
+            units += w;
+        }
+        Some(self.start + content_end as u32)
+    }
 }
 
 /// A position as a file with a 1-based line and column counted in characters.
@@ -79,6 +112,20 @@ impl SourceMap {
         // Every byte that is not a UTF-8 continuation byte starts a character.
         let column = before.iter().filter(|&&byte| (byte & 0xC0) != 0x80).count() as u32 + 1;
         Some(Location { file: id, line: line as u32, column })
+    }
+
+    pub fn utf16_location(&self, offset: u32) -> Option<(Id<SourceFile>, u32, u32)> {
+        let id = self.file_at(offset)?;
+        let (line, col) = self.files[id].utf16_position(offset)?;
+        Some((id, line, col))
+    }
+
+    pub fn utf16_range(&self, span: Span) -> Option<(Id<SourceFile>, u32, u32, u32, u32)> {
+        let id = self.file_at(span.start)?;
+        let file = &self.files[id];
+        let (sl, sc) = file.utf16_position(span.start)?;
+        let (el, ec) = file.utf16_position(span.end.min(file.span().end))?;
+        Some((id, sl, sc, el, ec))
     }
 
     /// The text a span covers, if it lies inside one file.
@@ -191,5 +238,26 @@ mod tests {
         let call_site = Span::new(0, 7);
         let id = map.add_expansion("<derive>", "fn f() {}", call_site);
         assert_eq!(map.file(id).origin, Some(call_site));
+    }
+
+    #[test]
+    fn utf16_positions_roundtrip_ascii_utf8_and_surrogate_pairs() {
+        let mut map = SourceMap::new();
+        // "😀" is 4 UTF-8 bytes and 2 UTF-16 code units; "é" is 2 UTF-8 bytes and 1 UTF-16 unit.
+        let id = map.add_file("u.mote", "aé😀b\nnext");
+        let file = map.file(id);
+        assert_eq!(file.utf16_position(0), Some((0, 0)));
+        assert_eq!(file.utf16_position(1), Some((0, 1)));
+        assert_eq!(file.utf16_position(3), Some((0, 2)));
+        assert_eq!(file.utf16_position(7), Some((0, 4)));
+        assert_eq!(file.utf16_position(8), Some((0, 5)));
+        assert_eq!(map.utf16_location(9), Some((id, 1, 0)));
+        assert_eq!(file.offset_from_utf16(0, 0), Some(0));
+        assert_eq!(file.offset_from_utf16(0, 1), Some(1));
+        assert_eq!(file.offset_from_utf16(0, 2), Some(3));
+        assert_eq!(file.offset_from_utf16(0, 4), Some(7));
+        assert_eq!(file.offset_from_utf16(0, 99), Some(8));
+        assert_eq!(file.offset_from_utf16(1, 2), Some(11));
+        assert_eq!(map.utf16_range(Span::new(3, 8)), Some((id, 0, 2, 0, 5)));
     }
 }

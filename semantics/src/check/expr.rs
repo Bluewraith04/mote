@@ -6,6 +6,7 @@ use super::FnCx;
 use crate::comptime;
 use crate::cx::Cx;
 use crate::defs::{DefId, DefKind, GenericParam, Receiver, Resolved};
+use crate::ide::RefTarget;
 use crate::tree::{Conversion, Expr, ExprKind, FnRef};
 use crate::types::{ConstArg, ConstVal, FnParam, GenericArg, TyId, TyKind};
 
@@ -186,6 +187,14 @@ impl Cx<'_> {
         match self.program.types.kind(ty) {
             TyKind::String | TyKind::Int(_) | TyKind::Float(_) | TyKind::Bool | TyKind::Unit => true,
             TyKind::Param { index, .. } => f.bounds.get(*index as usize).is_some_and(|bounds| bounds.iter().any(|bound| self.program.std.display == Some(bound.def))),
+            TyKind::TraitObj { trait_def, .. } => {
+                let Some(name) = self.interner.get("to_string") else { return false };
+                let DefKind::Trait(item) = &self.program.defs[*trait_def].kind else { return false };
+                item.methods.iter().any(|&method| {
+                    self.program.defs[method].name == name
+                        && matches!(self.program.defs[method].function(), Some(func) if func.receiver == Receiver::Read && func.params.is_empty())
+                })
+            }
             TyKind::Tuple(_) | TyKind::Union(_) | TyKind::Any | TyKind::Array(_) | TyKind::FixedArray(..) | TyKind::Function(_) => self.builtin_show(f, ty),
             _ => {
                 let Some(name) = self.interner.get("to_string") else { return false };
@@ -201,7 +210,7 @@ impl Cx<'_> {
         let ty = self.solved(f, f.body.exprs[value].ty);
         let span = f.body.exprs[value].span;
         let to_string = self.interner.intern("to_string");
-        let has_to_string = !matches!(self.program.types.kind(ty), TyKind::Param { .. }) && !self.methods_for_type(ty, to_string).is_empty();
+        let has_to_string = !matches!(self.program.types.kind(ty), TyKind::Param { .. } | TyKind::TraitObj { .. }) && !self.methods_for_type(ty, to_string).is_empty();
         let is_builtin_show = self.builtin_show(f, ty);
         match self.program.types.kind(ty).clone() {
             TyKind::String | TyKind::Error => value,
@@ -229,6 +238,9 @@ impl Cx<'_> {
             return comptime::const_val_to_expr(self.program, &mut f.body, &val, ty, span);
         }
         if let Some(local) = f.lookup(name) {
+            if let Some(body_def) = f.body_def {
+                self.record_ref(span, RefTarget::Local { body_def, local });
+            }
             let ty = f.body.locals[local].ty;
             let node = f.body.expr(ExprKind::Local(local), ty, span);
             return match f.narrowed_ty(local) {
@@ -267,10 +279,12 @@ impl Cx<'_> {
         let name = self.text(self.program.defs[def].name);
         match &self.program.defs[def].kind {
             DefKind::Global(_) => {
+                self.record_ref(span, RefTarget::Def(def));
                 let ty = self.global_type(def);
                 f.body.expr(ExprKind::Global(def), ty, span)
             }
             DefKind::Const(_) => {
+                self.record_ref(span, RefTarget::Def(def));
                 let val = self.ensure_const_def(def);
                 let ty = match &self.program.defs[def].kind {
                     DefKind::Const(c) => c.ty,
@@ -279,12 +293,14 @@ impl Cx<'_> {
                 comptime::const_val_to_expr(self.program, &mut f.body, &val, ty, span)
             }
             DefKind::Function(function) if function.generics.is_empty() => {
+                self.record_ref(span, RefTarget::Def(def));
                 let ty = self.fn_type(def);
-                let ty = self.sendable_function(f, ty, expected);
+                let ty = self.sendable_function(f, ty, expected, span);
                 f.body.expr(ExprKind::Function(FnRef { def, args: Vec::new() }), ty, span)
             }
             DefKind::Function(function) => {
                 let params_spec = function.generics.clone();
+                self.record_ref(span, RefTarget::Def(def));
                 let Some(args) = self.own_generic_args(f, def, &[], span) else { return self.error_expr(f, span) };
                 let declared = self.fn_type(def);
                 let ty = self.program.types.subst_generic(declared, &args);
@@ -307,7 +323,7 @@ impl Cx<'_> {
                     }
                 }
                 let ty = self.solved(f, ty);
-                let ty = self.sendable_function(f, ty, expected);
+                let ty = self.sendable_function(f, ty, expected, span);
                 f.body.expr(ExprKind::Function(FnRef { def, args: found }), ty, span)
             }
             _ => {
@@ -317,13 +333,25 @@ impl Cx<'_> {
         }
     }
 
-    /// A named function has no captures, so it is Sendable where a `Send` function is expected.
-    fn sendable_function(&mut self, f: &FnCx, ty: TyId, expected: Option<TyId>) -> TyId {
-        if !self.function_hint(f, expected).is_some_and(|hint| hint.send) {
+    /// A named function has no captures, so it is Sendable where a `Send` function is expected, and C-callable where an `extern "C" fn` is expected.
+    fn sendable_function(&mut self, f: &FnCx, ty: TyId, expected: Option<TyId>, span: Span) -> TyId {
+        let Some(hint) = self.function_hint(f, expected) else {
+            return ty;
+        };
+        if !hint.send && !hint.extern_c {
             return ty;
         }
         match self.program.types.kind(ty).clone() {
-            TyKind::Function(function) => self.program.types.function(function.params, function.ret, true),
+            TyKind::Function(function) => {
+                if hint.send && !self.program.types.has_error(function.ret) && !self.is_sendable(function.ret) {
+                    let message = format!("a Send function cannot return {}", self.show_ty(function.ret));
+                    self.error(span, message);
+                }
+                if hint.extern_c {
+                    self.check_callback_signature(f, &function.params, function.ret, span);
+                }
+                self.program.types.function_with_abi(function.params, function.ret, function.send || hint.send, hint.extern_c)
+            }
             _ => ty,
         }
     }

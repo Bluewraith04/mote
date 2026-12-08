@@ -1,0 +1,159 @@
+// Tests for URI decoding, RPC framing, and full LSP protocol lifecycle.
+
+import { assert, assert_eq } from std.test
+import get as env_get from env
+import { create_dir_all, remove_all, write_string } from fs
+import Json from json
+import join from std.string
+import { frame_message, notification_raw, response_raw } from mote_lsp.rpc
+import Server from mote_lsp.server
+import uri_to_path from mote_lsp.uri
+
+fn contains_text(haystack: String, needle: String) -> Bool {
+    return haystack.find(needle) != null
+}
+
+fn path_to_uri(p: String) -> String {
+    let norm = join(p.split("\\"), "/")
+    if norm.starts_with("/") { return "file://" + norm }
+    return "file:///" + norm
+}
+
+test "uri_to_path converts POSIX, Windows drive, and percent-encoded URIs" {
+    assert_eq(uri_to_path("file:///workspace/proj/main.mote"), "/workspace/proj/main.mote")
+    assert_eq(uri_to_path("file:///C:/Users/dev/my%20app/src/main.mote"), "C:/Users/dev/my app/src/main.mote")
+    assert_eq(uri_to_path("/plain/path.mote"), "/plain/path.mote")
+}
+
+test "frame_message emits exact Content-Length header" {
+    let msg = frame_message("{\"ok\":true}")
+    assert_eq(String.from_bytes(msg)!, "Content-Length: 11\r\n\r\n{\"ok\":true}")
+    assert(contains_text(response_raw("1", "null"), "\"id\":1"))
+    assert(contains_text(notification_raw("m", "{}"), "\"method\":\"m\""))
+}
+
+test "LSP server handles initialize, diagnostics, hover, def, symbols, completion, refs, sigHelp, shutdown" {
+    let base = env_get("TEMP") ?? env_get("TMP") ?? "/tmp"
+    let root = join(base.split("\\"), "/") + "/mote-lsp-it"
+    let _ = remove_all(root)
+    create_dir_all(root + "/src")!
+    write_string(root + "/mote.toml", "[package]\nname = \"demo_lsp\"\nversion = \"0.1.0\"\n")!
+    let util_path = root + "/src/util.mote"
+    let main_path = root + "/src/main.mote"
+    let util_src = "/// Sums two ints.\npub fn add(a: Int, b: Int) -> Int {\n    return a + b\n}\n"
+    let bad_main = "import { add } from .util\nfn main() {\n    let x: Int = \"oops\"\n}\n"
+    write_string(util_path, util_src)!
+    write_string(main_path, bad_main)!
+
+    let root_uri_json = Json.Text(path_to_uri(root)).to_string()
+    let main_uri_json = Json.Text(path_to_uri(main_path)).to_string()
+    let util_uri_json = Json.Text(path_to_uri(util_path)).to_string()
+
+    var server = Server.create()
+
+    let init_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":${root_uri_json}}}")
+    assert_eq(init_replies.len(), 1)
+    assert(contains_text(init_replies[0], "\"hoverProvider\":true"))
+    assert(contains_text(init_replies[0], "\"mote-lsp\""))
+
+    let open_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json},\"text\":\"import { add } from .util\\nfn main() {\\n    let x: Int = 1\\n}\\n\"}}}")
+    assert(open_replies.len() >= 1)
+
+    let bad_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"contentChanges\":[{\"text\":\"import { add } from .util\\nfn main() {\\n    let x: Int = \\\"oops\\\"\\n}\\n\"}]}}")
+    var saw_diag_err = false
+    for r in bad_replies {
+        if contains_text(r, "publishDiagnostics") && contains_text(r, "\"severity\":1") {
+            saw_diag_err = true
+        }
+    }
+    assert(saw_diag_err, "expected publishDiagnostics error notification")
+
+    let fix_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"contentChanges\":[{\"text\":\"import { add } from .util\\nfn main() {\\n    let v = add(1, 2)\\n    println(v)\\n}\\n\"}]}}")
+    var saw_clear = false
+    for r in fix_replies {
+        if contains_text(r, "main.mote") && contains_text(r, "\"diagnostics\":[]") {
+            saw_clear = true
+        }
+    }
+    assert(saw_clear, "expected cleared diagnostics for main.mote")
+
+    let hover_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"position\":{\"line\":2,\"character\":13}}}")
+    assert_eq(hover_replies.len(), 1)
+    assert(contains_text(hover_replies[0], "Sums two ints."))
+
+    let def_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"position\":{\"line\":2,\"character\":13}}}")
+    assert_eq(def_replies.len(), 1)
+    assert(contains_text(def_replies[0], "util.mote"))
+
+    let sym_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":${util_uri_json}}}}")
+    assert_eq(sym_replies.len(), 1)
+    assert(contains_text(sym_replies[0], "\"name\":\"add\""))
+
+    let ref_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"position\":{\"line\":2,\"character\":13},\"context\":{\"includeDeclaration\":true}}}")
+    assert_eq(ref_replies.len(), 1)
+    assert(contains_text(ref_replies[0], "util.mote"))
+    assert(contains_text(ref_replies[0], "main.mote"))
+
+    let sig_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/signatureHelp\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"position\":{\"line\":2,\"character\":20}}}")
+    assert_eq(sig_replies.len(), 1)
+    assert(contains_text(sig_replies[0], "\"activeParameter\":1"))
+
+    let _ = server.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"contentChanges\":[{\"text\":\"fn main() {\\n    let s = \\\"abc\\\"\\n    s.\\n}\\n\"}]}}")
+    let comp_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"position\":{\"line\":2,\"character\":6}}}")
+    assert_eq(comp_replies.len(), 1)
+    assert(contains_text(comp_replies[0], "\"label\":\"len\""))
+
+    let unknown = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"custom/unknown\"}")
+    assert_eq(unknown.len(), 1)
+    assert(contains_text(unknown[0], "-32601"))
+
+    let shut = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"shutdown\"}")
+    assert_eq(shut.len(), 1)
+    assert(server.shutdown_requested)
+
+    let _ = server.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
+    assert(server.exited)
+
+    server.close()
+    let _ = remove_all(root)
+}
+
+test "LSP supports path-first single-item imports and import item completion" {
+    let base = env_get("TEMP") ?? env_get("TMP") ?? "/tmp"
+    let root = join(base.split("\\"), "/") + "/mote-lsp-path-import"
+    let _ = remove_all(root)
+    create_dir_all(root + "/src")!
+    write_string(root + "/mote.toml", "[package]\nname = \"demo_path_import\"\nversion = \"0.1.0\"\n")!
+    let util_path = root + "/src/util.mote"
+    let main_path = root + "/src/main.mote"
+    write_string(util_path, "pub fn add(a: Int, b: Int) -> Int {\n    return a + b\n}\n")!
+    write_string(main_path, "import args.Args\nimport .util.add\nfn main() {\n    let _ = add(1, 2)\n}\n")!
+
+    let root_uri_json = Json.Text(path_to_uri(root)).to_string()
+    let main_uri_json = Json.Text(path_to_uri(main_path)).to_string()
+
+    var server = Server.create()
+    let _ = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":${root_uri_json}}}")
+    let open_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json},\"text\":\"import args.Args\\nimport .util.add\\nfn main() {\\n    let _ = add(1, 2)\\n}\\n\"}}}")
+    var saw_clean = false
+    for r in open_replies {
+        if contains_text(r, "main.mote") && contains_text(r, "\"diagnostics\":[]") {
+            saw_clean = true
+        }
+    }
+    assert(saw_clean, "expected clean diagnostics for path-first single-item imports")
+
+    let hover_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"position\":{\"line\":0,\"character\":13}}}")
+    assert_eq(hover_replies.len(), 1)
+    assert(contains_text(hover_replies[0], "trait Args"))
+
+    let _ = server.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"contentChanges\":[{\"text\":\"import args.\\nfn main() {}\\n\"}]}}")
+    let comp_replies = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":${main_uri_json}},\"position\":{\"line\":0,\"character\":12}}}")
+    assert_eq(comp_replies.len(), 1)
+    assert(contains_text(comp_replies[0], "\"label\":\"Args\""))
+
+    let _ = server.handle_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"shutdown\"}")
+    let _ = server.handle_message("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
+    server.close()
+    let _ = remove_all(root)
+}

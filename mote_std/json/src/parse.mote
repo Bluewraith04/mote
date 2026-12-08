@@ -38,8 +38,8 @@ class Reader {
     bytes: [UInt8]
     var at: Int
 
-    fn fail(self, what: String) -> Error {
-        return Error.new(ErrorKind.InvalidData, "${what} at ${self.at}")
+    fn fail(self, what: String) -> StdError {
+        return StdError.new(ErrorKind.InvalidData, "${what} at ${self.at}")
     }
 
     // The byte at the position, or -1 at the end.
@@ -54,13 +54,13 @@ class Reader {
         }
     }
 
-    fn expect(var self, code: Int, what: String) -> Result<Null, Error> {
+    fn expect(var self, code: Int, what: String) -> Result<Null, StdError> {
         if self.peek() != code { return Err(self.fail(what)) }
         self.at += 1
         return Ok(null)
     }
 
-    fn word(var self, text: String, result: Json) -> Result<Json, Error> {
+    fn word(var self, text: String, result: Json) -> Result<Json, StdError> {
         let end = self.at + text.len()
         if end > self.bytes.len() || self.source.slice(self.at, end) != text {
             return Err(self.fail("unexpected character"))
@@ -69,7 +69,7 @@ class Reader {
         return Ok(result)
     }
 
-    fn value(var self, depth: Int) -> Result<Json, Error> {
+    fn value(var self, depth: Int) -> Result<Json, StdError> {
         if depth > 256 { return Err(self.fail("nested too deeply")) }
         self.skip()
         let code = self.peek()
@@ -84,7 +84,7 @@ class Reader {
         return Err(self.fail("unexpected character"))
     }
 
-    fn array(var self, depth: Int) -> Result<Json, Error> {
+    fn array(var self, depth: Int) -> Result<Json, StdError> {
         self.at += 1
         var items: List<Json> = []
         self.skip()
@@ -105,7 +105,7 @@ class Reader {
         return Ok(Json.Array(items))
     }
 
-    fn object(var self, depth: Int) -> Result<Json, Error> {
+    fn object(var self, depth: Int) -> Result<Json, StdError> {
         self.at += 1
         var members: List<(String, Json)> = []
         self.skip()
@@ -131,7 +131,7 @@ class Reader {
         return Ok(Json.Object(members))
     }
 
-    fn unit(var self) -> Result<Int, Error> {
+    fn unit(var self) -> Result<Int, StdError> {
         var code = 0
         var count = 0
         while count < 4 {
@@ -145,7 +145,7 @@ class Reader {
         return Ok(code)
     }
 
-    fn string(var self) -> Result<String, Error> {
+    fn string(var self) -> Result<String, StdError> {
         self.at += 1
         var out: List<UInt8> = []
         while true {
@@ -210,7 +210,7 @@ class Reader {
         return count
     }
 
-    fn number(var self) -> Result<Json, Error> {
+    fn number(var self) -> Result<Json, StdError> {
         let start = self.at
         var real = false
         if self.peek() == 45 { self.at += 1 }
@@ -240,7 +240,7 @@ class Reader {
 }
 
 /// The value the text holds; an `Err` names the place of the first mistake.
-pub fn parse(text: String) -> Result<Json, Error> {
+pub fn parse(text: String) -> Result<Json, StdError> {
     var reader = Reader { source: text, bytes: text.bytes(), at: 0 }
     let value = reader.value(0)?
     reader.skip()

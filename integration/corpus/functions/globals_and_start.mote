@@ -2,7 +2,7 @@ let greeting = "hi " + "there"
 var calls = 0
 calls += 1
 let table = build()
-let doubler: (Int) -> Int = |n| n * 2
+let doubler: fn(Int) -> Int = |n| n * 2
 let twelve = doubler(6)
 
 fn build() -> Int {

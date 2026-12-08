@@ -24,54 +24,54 @@ pub class Transaction: (Closeable) {
         return Transaction { db: db, active: AtomicBool(true) }
     }
 
-    pub fn execute(self, sql: String, params: List<SqlValue> = []) -> Result<Int, Error> {
+    pub fn execute(self, sql: String, params: List<SqlValue> = []) -> Result<Int, StdError> {
         if !self.active.load() { @fault("transaction is already completed") }
         return self.db.execute(sql, params)
     }
 
-    pub fn query(self, sql: String, params: List<SqlValue> = []) -> Result<List<Row>, Error> {
+    pub fn query(self, sql: String, params: List<SqlValue> = []) -> Result<List<Row>, StdError> {
         if !self.active.load() { @fault("transaction is already completed") }
         return self.db.query(sql, params)
     }
 
-    pub fn query_row(self, sql: String, params: List<SqlValue> = []) -> Result<Row?, Error> {
+    pub fn query_row(self, sql: String, params: List<SqlValue> = []) -> Result<Row?, StdError> {
         let rows = self.query(sql, params)?
         return Ok(if rows.len() == 0 { null } else { rows.get(0) })
     }
 
-    pub fn stream(self, sql: String, params: List<SqlValue> = []) -> Result<Stream<Row>, Error> {
+    pub fn stream(self, sql: String, params: List<SqlValue> = []) -> Result<Stream<Row>, StdError> {
         if !self.active.load() { @fault("transaction is already completed") }
         return self.db.stream(sql, params)
     }
 
-    pub fn query_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<List<T>, Error> {
+    pub fn query_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<List<T>, StdError> {
         return decode_rows<T>(self.query(sql, params)?)
     }
 
-    pub fn query_row_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<T?, Error> {
+    pub fn query_row_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<T?, StdError> {
         return decode_row_opt<T>(self.query_row(sql, params)?)
     }
 
-    pub fn stream_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<Stream<T>, Error> {
+    pub fn stream_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<Stream<T>, StdError> {
         return Ok(stream_map_as<T>(self.stream(sql, params)?))
     }
 
-    pub fn prepare(self, sql: String) -> Result<PreparedStatement, Error> {
+    pub fn prepare(self, sql: String) -> Result<PreparedStatement, StdError> {
         if !self.active.load() { @fault("transaction is already completed") }
         return self.db.prepare(sql)
     }
 
-    pub fn commit(self) -> Result<Null, Error> {
+    pub fn commit(self) -> Result<Null, StdError> {
         if !self.active.swap(false) { return Ok(null) }
         return self.db.execute_batch("COMMIT")
     }
 
-    pub fn rollback(self) -> Result<Null, Error> {
+    pub fn rollback(self) -> Result<Null, StdError> {
         if !self.active.swap(false) { return Ok(null) }
         return self.db.execute_batch("ROLLBACK")
     }
 
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         if self.active.swap(false) {
             return self.db.execute_batch("ROLLBACK")
         }
@@ -94,7 +94,7 @@ pub class PreparedStatement: (Closeable) {
     }
 
     /// Executes the statement with bound parameters; returns rows changed.
-    pub fn execute(self, params: List<SqlValue> = []) -> Result<Int, Error> {
+    pub fn execute(self, params: List<SqlValue> = []) -> Result<Int, StdError> {
         var error: [UInt8] = [0; 512]
         let bound = bind(params)
         let code = sqlite_stmt_execute(self.live(), bound, error)
@@ -104,7 +104,7 @@ pub class PreparedStatement: (Closeable) {
     }
 
     /// Runs one query with bound parameters and returns all its rows.
-    pub fn query(self, params: List<SqlValue> = []) -> Result<List<Row>, Error> {
+    pub fn query(self, params: List<SqlValue> = []) -> Result<List<Row>, StdError> {
         var error: [UInt8] = [0; 512]
         let bound = bind(params)
         let code = sqlite_stmt_query(self.live(), bound, error)
@@ -116,7 +116,7 @@ pub class PreparedStatement: (Closeable) {
     }
 
     /// The first row of a query; null when it has none.
-    pub fn query_row(self, params: List<SqlValue> = []) -> Result<Row?, Error> {
+    pub fn query_row(self, params: List<SqlValue> = []) -> Result<Row?, StdError> {
         let rows = self.query(params)?
         return Ok(if rows.len() == 0 { null } else { rows.get(0) })
     }
@@ -128,12 +128,12 @@ pub class PreparedStatement: (Closeable) {
     }
 
     /// Queries this prepared statement and decodes each row into `T`.
-    pub fn query_as<T>(self, params: List<SqlValue> = []) -> Result<List<T>, Error> {
+    pub fn query_as<T>(self, params: List<SqlValue> = []) -> Result<List<T>, StdError> {
         return decode_rows<T>(self.query(params)?)
     }
 
     /// Queries this prepared statement and decodes the first row into `T`, or null when empty.
-    pub fn query_row_as<T>(self, params: List<SqlValue> = []) -> Result<T?, Error> {
+    pub fn query_row_as<T>(self, params: List<SqlValue> = []) -> Result<T?, StdError> {
         return decode_row_opt<T>(self.query_row(params)?)
     }
 
@@ -143,7 +143,7 @@ pub class PreparedStatement: (Closeable) {
     }
 
     /// Runs a batch of parameter rows in a single external call.
-    pub fn execute_batch_params(self, param_rows: List<List<SqlValue>>) -> Result<Int, Error> {
+    pub fn execute_batch_params(self, param_rows: List<List<SqlValue>>) -> Result<Int, StdError> {
         var error: [UInt8] = [0; 512]
         let batch = sqlite_batch_params_new()
         for row in param_rows {
@@ -156,9 +156,9 @@ pub class PreparedStatement: (Closeable) {
         return Ok(code)
     }
 
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         let handle = self.handle.swap(0)
-        if handle == 0 { return Err(Error.new(ErrorKind.Other, "sqlite: statement already closed")) }
+        if handle == 0 { return Err(StdError.new(ErrorKind.Other, "sqlite: statement already closed")) }
         sqlite_stmt_close(handle)
         return Ok(null)
     }
@@ -169,7 +169,7 @@ pub class Database: (Closeable) {
     handle: AtomicInt
 
     /// Opens the file at a path, making it when it is missing; `:memory:` is a private database in memory.
-    pub fn open(path: String) -> Result<Database, Error> {
+    pub fn open(path: String) -> Result<Database, StdError> {
         var error: [UInt8] = [0; 512]
         let handle = sqlite_open(path.bytes(), error)
         if handle < 0 { return Err(failed(handle, error)) }
@@ -177,7 +177,7 @@ pub class Database: (Closeable) {
     }
 
     /// A private database in memory.
-    pub fn memory() -> Result<Database, Error> { return Database.open(":memory:") }
+    pub fn memory() -> Result<Database, StdError> { return Database.open(":memory:") }
 
     fn live(self) -> Int {
         let handle = self.handle.load()
@@ -186,7 +186,7 @@ pub class Database: (Closeable) {
     }
 
     /// Runs statements separated by `;` that take no parameters, such as a schema.
-    pub fn execute_batch(self, sql: String) -> Result<Null, Error> {
+    pub fn execute_batch(self, sql: String) -> Result<Null, StdError> {
         var error: [UInt8] = [0; 512]
         let code = sqlite_batch(self.live(), sql.bytes(), error)
         if code < 0 { return Err(failed(code, error)) }
@@ -194,7 +194,7 @@ pub class Database: (Closeable) {
     }
 
     /// Runs one statement with the parameters bound to `?` in order; returns how many rows it changed.
-    pub fn execute(self, sql: String, params: List<SqlValue> = []) -> Result<Int, Error> {
+    pub fn execute(self, sql: String, params: List<SqlValue> = []) -> Result<Int, StdError> {
         var error: [UInt8] = [0; 512]
         let bound = bind(params)
         let code = sqlite_execute(self.live(), sql.bytes(), bound, error)
@@ -204,7 +204,7 @@ pub class Database: (Closeable) {
     }
 
     /// Compiles an SQL statement for reuse.
-    pub fn prepare(self, sql: String) -> Result<PreparedStatement, Error> {
+    pub fn prepare(self, sql: String) -> Result<PreparedStatement, StdError> {
         var error: [UInt8] = [0; 512]
         let handle = sqlite_prepare(self.live(), sql.bytes(), error)
         if handle < 0 { return Err(failed(handle, error)) }
@@ -212,7 +212,7 @@ pub class Database: (Closeable) {
     }
 
     /// Runs one query with the parameters bound to `?` in order and returns all its rows.
-    pub fn query(self, sql: String, params: List<SqlValue> = []) -> Result<List<Row>, Error> {
+    pub fn query(self, sql: String, params: List<SqlValue> = []) -> Result<List<Row>, StdError> {
         var error: [UInt8] = [0; 512]
         let bound = bind(params)
         let code = sqlite_query(self.live(), sql.bytes(), bound, error)
@@ -224,29 +224,29 @@ pub class Database: (Closeable) {
     }
 
     /// The first row of a query; null when it has none.
-    pub fn query_row(self, sql: String, params: List<SqlValue> = []) -> Result<Row?, Error> {
+    pub fn query_row(self, sql: String, params: List<SqlValue> = []) -> Result<Row?, StdError> {
         let rows = self.query(sql, params)?
         return Ok(if rows.len() == 0 { null } else { rows.get(0) })
     }
 
     /// Compiles a statement and streams rows lazily.
-    pub fn stream(self, sql: String, params: List<SqlValue> = []) -> Result<Stream<Row>, Error> {
+    pub fn stream(self, sql: String, params: List<SqlValue> = []) -> Result<Stream<Row>, StdError> {
         let stmt = self.prepare(sql)?
-        return Ok(stmt.stream(params))
+        return Ok(stream_and_close(stmt, params))
     }
 
     /// Runs a query and decodes all rows into `List<T>`.
-    pub fn query_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<List<T>, Error> {
+    pub fn query_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<List<T>, StdError> {
         return decode_rows<T>(self.query(sql, params)?)
     }
 
     /// Runs a query and decodes the first row into `T`, or null when empty.
-    pub fn query_row_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<T?, Error> {
+    pub fn query_row_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<T?, StdError> {
         return decode_row_opt<T>(self.query_row(sql, params)?)
     }
 
     /// Lazily queries and decodes each row into `T` on demand.
-    pub fn stream_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<Stream<T>, Error> {
+    pub fn stream_as<T>(self, sql: String, params: List<SqlValue> = []) -> Result<Stream<T>, StdError> {
         return Ok(stream_map_as<T>(self.stream(sql, params)?))
     }
 
@@ -254,14 +254,14 @@ pub class Database: (Closeable) {
     pub fn last_insert_id(self) -> Int { return sqlite_last_insert_id(self.live()) }
 
     /// Starts a transaction; it ends with `commit` or `rollback`.
-    pub fn begin(self) -> Result<Null, Error> { return self.execute_batch("BEGIN") }
+    pub fn begin(self) -> Result<Null, StdError> { return self.execute_batch("BEGIN") }
 
-    pub fn commit(self) -> Result<Null, Error> { return self.execute_batch("COMMIT") }
+    pub fn commit(self) -> Result<Null, StdError> { return self.execute_batch("COMMIT") }
 
-    pub fn rollback(self) -> Result<Null, Error> { return self.execute_batch("ROLLBACK") }
+    pub fn rollback(self) -> Result<Null, StdError> { return self.execute_batch("ROLLBACK") }
 
     /// Runs the body in a transaction: committed when it returns `Ok`, rolled back when it returns `Err`.
-    pub fn transaction<T>(self, body: (Database) -> Result<T, Error>) -> Result<T, Error> {
+    pub fn transaction<T>(self, body: fn(Database) -> Result<T, StdError>) -> Result<T, StdError> {
         self.begin()?
         let result = body(self)
         if result.is_err() {
@@ -272,8 +272,8 @@ pub class Database: (Closeable) {
         return result
     }
 
-    /// Creates a Closeable Transaction which gracefully rolls back on task cancellation and Error
-    pub fn begin_transaction(self, mode: TransactionMode = TransactionMode.Deferred) -> Result<Transaction, Error> {
+    /// Creates a Closeable Transaction which gracefully rolls back on task cancellation and StdError
+    pub fn begin_transaction(self, mode: TransactionMode = TransactionMode.Deferred) -> Result<Transaction, StdError> {
         let sql = match mode {
             Deferred => "BEGIN DEFERRED"
             Immediate => "BEGIN IMMEDIATE"
@@ -291,15 +291,15 @@ pub class Database: (Closeable) {
         }
     }
 
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         let handle = self.handle.swap(0)
-        if handle == 0 { return Err(Error.new(ErrorKind.Other, "sqlite: already closed")) }
+        if handle == 0 { return Err(StdError.new(ErrorKind.Other, "sqlite: already closed")) }
         sqlite_close(handle)
         return Ok(null)
     }
 }
 
-fn decode_rows<T>(rows: List<Row>) -> Result<List<T>, Error> {
+fn decode_rows<T>(rows: List<Row>) -> Result<List<T>, StdError> {
     var result: List<T> = []
     for row in rows {
         result.push(row.decode<T>()?)
@@ -307,9 +307,16 @@ fn decode_rows<T>(rows: List<Row>) -> Result<List<T>, Error> {
     return Ok(result)
 }
 
-fn decode_row_opt<T>(row: Row?) -> Result<T?, Error> {
+fn decode_row_opt<T>(row: Row?) -> Result<T?, StdError> {
     if row == null { return Ok(null) }
     return Ok(row.decode<T>()?)
+}
+
+fn stream_and_close(stmt: PreparedStatement, params: List<SqlValue>) -> Stream<Row> {
+    for row in stmt.stream(params) {
+        yield row
+    }
+    let _ = stmt.close()
 }
 
 fn stream_map_as<T>(rows: Stream<Row>) -> Stream<T> {

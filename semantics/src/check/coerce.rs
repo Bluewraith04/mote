@@ -134,7 +134,7 @@ pub fn plan(program: &Program, from: TyId, to: TyId) -> Option<Vec<(Conversion, 
 
 /// Whether a function fits a function type: the parameters it takes accept what the type passes, and its result fits.
 fn function_fits(program: &Program, source: &FnTy, target: &FnTy) -> bool {
-    if source.params.len() != target.params.len() || (target.send && !source.send) {
+    if source.params.len() != target.params.len() || (target.send && !source.send) || source.extern_c != target.extern_c {
         return false;
     }
     let params = source.params.iter().zip(&target.params).all(|(have, want)| {
@@ -145,6 +145,38 @@ fn function_fits(program: &Program, source: &FnTy, target: &FnTy) -> bool {
 }
 
 impl Cx<'_> {
+    /// Coercion plan with trait-object satisfaction checks.
+    pub(crate) fn plan_expr(&mut self, f: &FnCx, from: TyId, to: TyId) -> Option<Vec<(Conversion, TyId)>> {
+        if from == to || from == TyId::ERROR || to == TyId::ERROR {
+            return Some(Vec::new());
+        }
+        match (self.program.types.kind(from).clone(), self.program.types.kind(to).clone()) {
+            (_, TyKind::Optional(inner)) => {
+                if from == TyId::UNIT {
+                    return Some(vec![(Conversion::ToOptional, to)]);
+                }
+                let mut steps = self.plan_expr(f, from, inner)?;
+                steps.push((Conversion::ToOptional, to));
+                Some(steps)
+            }
+            (
+                TyKind::TraitObj { trait_def: fd, args: fa, send: fs },
+                TyKind::TraitObj { trait_def: td, args: ta, send: ts },
+            ) if fd == td && fa == ta && (fs || !ts) => Some(vec![(Conversion::ToTraitObj, to)]),
+            (_, TyKind::TraitObj { trait_def, args, send }) => {
+                if send && !self.is_sendable(from) {
+                    return None;
+                }
+                let bound = crate::defs::Bound {
+                    def: trait_def,
+                    args: args.iter().filter_map(GenericArg::as_type).collect(),
+                };
+                self.unmet(f, from, &bound).is_none().then(|| vec![(Conversion::ToTraitObj, to)])
+            }
+            _ => plan(self.program, from, to),
+        }
+    }
+
     /// Writes the conversions out as nodes; a `null` literal just takes its context's type.
     pub(crate) fn apply(&mut self, f: &mut FnCx, node: Id<Expr>, steps: Vec<(Conversion, TyId)>) -> Id<Expr> {
         self.apply_checked(f, node, steps, true)
@@ -184,7 +216,7 @@ impl Cx<'_> {
         if self.program.types.has_error(from) {
             return node;
         }
-        match plan(self.program, from, to) {
+        match self.plan_expr(f, from, to) {
             Some(steps) => self.apply_checked(f, node, steps, check_writable),
             None => {
                 let message = format!("expected {}, found {}", self.show_ty(to), self.show_ty(from));

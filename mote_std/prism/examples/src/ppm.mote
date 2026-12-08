@@ -1,0 +1,27 @@
+// Binary P6 PPM image writer for offscreen GPU render examples.
+
+import { write_bytes } from fs
+
+/// Writes `w` x `h` RGBA8 pixels as a binary P6 `.ppm` image at `path`.
+pub fn write_ppm(path: String, w: Int, h: Int, rgba: [UInt8]) -> Result<Null, StdError> {
+    let header = "P6\n${w} ${h}\n255\n".bytes()
+    let rgb_len = w * h * 3
+    var out: [UInt8] = [0; header.len() + rgb_len]
+    var i = 0
+    while i < header.len() {
+        out[i] = header[i]
+        i += 1
+    }
+    var p = 0
+    var dst = header.len()
+    let pixels = w * h
+    while p < pixels {
+        let s = p * 4
+        out[dst] = rgba[s]
+        out[dst + 1] = rgba[s + 1]
+        out[dst + 2] = rgba[s + 2]
+        dst += 3
+        p += 1
+    }
+    return write_bytes(path, out)
+}

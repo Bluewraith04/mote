@@ -1,4 +1,10 @@
-// Error and ErrorKind.
+// Error trait, StdError, ContextError, and ErrorKind.
+import std.traits.{ Clone, Debug, Display, Eq }
+
+pub trait Error {
+    fn to_string(self) -> String
+    fn source(self) -> (dyn Error)? { return null }
+}
 
 pub enum ErrorKind {
     NotFound
@@ -12,19 +18,43 @@ pub enum ErrorKind {
     Other
 }
 
-pub class Error {
+pub class StdError: (Error, Display, Debug, Eq, Clone) {
     pub kind: ErrorKind
     pub message: String
 
-    pub fn new(kind: ErrorKind, message: String) -> Error { return Error { kind: kind, message: message } }
-    pub fn other(message: String) -> Error { return Error { kind: Other, message: message } }
-    pub fn context(self, what: String) -> Error { return Error { kind: self.kind, message: "${what}: ${self.message}" } }
+    pub fn new(kind: ErrorKind, message: String) -> StdError { return StdError { kind: kind, message: message } }
+    pub fn other(message: String) -> StdError { return StdError { kind: Other, message: message } }
+    pub fn context(self, what: String) -> StdError { return StdError { kind: self.kind, message: "${what}: ${self.message}" } }
     pub fn to_string(self) -> String { return self.message }
+    pub fn debug(self) -> String { return "StdError(${self.message})" }
+    pub fn eq(self, other: StdError) -> Bool { return self.kind == other.kind && self.message == other.message }
+    pub fn __eq__(self, other: StdError) -> Bool { return self.eq(other) }
+    pub fn clone(self) -> StdError { return StdError { kind: self.kind, message: self.message } }
 }
 
-pub fn context<T>(result: Result<T, Error>, what: String) -> Result<T, Error> {
+pub class ContextError: (Error, Display) {
+    pub message: String
+    pub cause: dyn Error
+
+    pub fn new(message: String, cause: dyn Error) -> ContextError { return ContextError { message: message, cause: cause } }
+    pub fn to_string(self) -> String { return "${self.message}: ${self.cause.to_string()}" }
+    pub fn source(self) -> (dyn Error)? { return self.cause }
+}
+
+pub fn format_error(err: dyn Error) -> String {
+    return err.to_string()
+}
+
+pub fn context<T>(result: Result<T, StdError>, what: String) -> Result<T, StdError> {
     return match result {
         Ok(value) => Ok(value)
-        Err(e) => Err(e.context(what))
+        Err(reason) => Err(reason.context(what))
+    }
+}
+
+pub fn with_context<T, E: Error>(result: Result<T, E>, what: String) -> Result<T, dyn Error> {
+    return match result {
+        Ok(value) => Ok(value)
+        Err(reason) => Err(ContextError.new(what, reason))
     }
 }

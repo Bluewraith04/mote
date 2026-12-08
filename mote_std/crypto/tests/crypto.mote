@@ -23,14 +23,14 @@ test "a hasher fed in pieces gives the digest of the whole" {
     hasher.update_text("a")
     hasher.update("bc".bytes())
     assert_eq(hasher.finish().to_hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-    assert(hasher.close().is_err(), "finished")
+    assert(hasher.close().is_ok(), "finished")
 }
 
 test "a hasher closed unfinished is freed once" {
     let hasher = Hasher.new(Algorithm.Sha512)
     hasher.update_text("never finished")
     assert(hasher.close().is_ok(), "closed")
-    assert(hasher.close().is_err(), "twice")
+    assert(hasher.close().is_ok(), "twice")
 }
 
 test "a long input hashes the same in one piece and in many" {

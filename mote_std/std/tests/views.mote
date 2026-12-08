@@ -199,6 +199,22 @@ test "StrView provides zero-alloc UTF-8 slices, search, split, lines, and Bytes 
     assert_eq(sv_bytes[1] as Int, 195)
     assert("a".view().compare("b".view()) < 0, "compare")
 
+    let kv = "key=a=b".view()
+    let (head, tail) = kv.split_once("=")!
+    assert_eq(head.to_string(), "key")
+    assert_eq(tail.to_string(), "a=b")
+    let (front, last) = kv.rsplit_once("=")!
+    assert_eq(front.to_string(), "key=a")
+    assert_eq(last.to_string(), "b")
+    assert(kv.split_once(";") == null, "no separator")
+    assert_eq("MiXed".view().to_lower(), "mixed")
+    assert_eq("MiXed".view().to_upper(), "MIXED")
+    assert_eq("a-b-c".view().replace("-", "+"), "a+b+c")
+    assert_eq("ab".view().repeat(3), "ababab")
+    assert_eq("ab".view().bytes().len(), 2)
+    assert_eq("42".view().parse_int().unwrap(), 42)
+    assert_eq("2.5".view().parse_float().unwrap(), 2.5)
+
     let sliced = StrView.slice_of("xxhélloyy", 2, 8)
     assert_eq(sliced.byte_at(0) as Int, 104)
     let cloned = sliced.clone()
@@ -269,7 +285,7 @@ fn opt_view_len(s: StrView?) -> Int {
     }
 }
 
-fn apply_arr_view(xs: [Int], f: ([Int]) -> Int) -> Int {
+fn apply_arr_view(xs: [Int], f: fn([Int]) -> Int) -> Int {
     return f(xs)
 }
 

@@ -196,7 +196,7 @@ impl Lowering<'_> {
     }
 
     fn index_elem(&mut self, arr: Operand, elem_ty: TyId, index: Operand, span: Span) -> Operand {
-        self.b.value(elem_ty, Op::Index { object: arr, index }, span)
+        self.b.value(elem_ty, Op::Index { object: arr, index, checked: true }, span)
     }
 
     fn emit_fault(&mut self, msg: &str, span: Span) {
@@ -515,7 +515,7 @@ impl Lowering<'_> {
                     let item = this.index_elem(arr, elem_ty, idx, span);
                     let next = this.call_fn(f, vec![Operand::Reg(acc), item], out_elem, span);
                     this.b.emit(Some(acc), Op::Copy(next), span);
-                    this.b.emit(None, Op::SetIndex { object: Operand::Reg(out), index: idx, value: next }, span);
+                    this.b.emit(None, Op::SetIndex { object: Operand::Reg(out), index: idx, value: next, checked: true }, span);
                 });
                 Operand::Reg(out)
             },
@@ -584,7 +584,7 @@ impl Lowering<'_> {
                 this.b.emit(Some(out), Op::ArrayRepeat { value: first, len }, span);
                 this.emit_for_range(Operand::Const(Const::Int(1)), len, span, |this, idx| {
                     let val = elem_at(this, idx);
-                    this.b.emit(None, Op::SetIndex { object: Operand::Reg(out), index: idx, value: val }, span);
+                    this.b.emit(None, Op::SetIndex { object: Operand::Reg(out), index: idx, value: val, checked: true }, span);
                 });
                 Operand::Reg(out)
             },
@@ -836,12 +836,12 @@ impl Lowering<'_> {
                 this.b.emit(Some(out), Op::ArrayRepeat { value: Operand::Reg(first), len: total }, span);
                 this.emit_for_range(Operand::Const(Const::Int(0)), len_a, span, |this, i| {
                     let va = this.index_elem(a, elem_ty, i, span);
-                    this.b.emit(None, Op::SetIndex { object: Operand::Reg(out), index: i, value: va }, span);
+                    this.b.emit(None, Op::SetIndex { object: Operand::Reg(out), index: i, value: va, checked: true }, span);
                 });
                 this.emit_for_range(Operand::Const(Const::Int(0)), len_b, span, |this, i| {
                     let vb = this.index_elem(b, elem_ty, i, span);
                     let dst = this.b.value(TyId::INT, Op::Binary { op: BinaryOp::Add, left: len_a, right: i }, span);
-                    this.b.emit(None, Op::SetIndex { object: Operand::Reg(out), index: dst, value: vb }, span);
+                    this.b.emit(None, Op::SetIndex { object: Operand::Reg(out), index: dst, value: vb, checked: true }, span);
                 });
                 Operand::Reg(out)
             },
@@ -886,14 +886,14 @@ impl Lowering<'_> {
 
             this.b.switch_to(w_shift);
             let j_plus_1 = this.b.value(TyId::INT, Op::Binary { op: BinaryOp::Add, left: Operand::Reg(j), right: Operand::Const(Const::Int(1)) }, span);
-            this.b.emit(None, Op::SetIndex { object: Operand::Reg(out_reg), index: j_plus_1, value: cur }, span);
+            this.b.emit(None, Op::SetIndex { object: Operand::Reg(out_reg), index: j_plus_1, value: cur, checked: true }, span);
             let j_minus_1 = this.b.value(TyId::INT, Op::Binary { op: BinaryOp::Sub, left: Operand::Reg(j), right: Operand::Const(Const::Int(1)) }, span);
             this.b.emit(Some(j), Op::Copy(j_minus_1), span);
             this.b.terminate(Terminator::Jump(w_cond));
 
             this.b.switch_to(w_done);
             let insert_at = this.b.value(TyId::INT, Op::Binary { op: BinaryOp::Add, left: Operand::Reg(j), right: Operand::Const(Const::Int(1)) }, span);
-            this.b.emit(None, Op::SetIndex { object: Operand::Reg(out_reg), index: insert_at, value: key }, span);
+            this.b.emit(None, Op::SetIndex { object: Operand::Reg(out_reg), index: insert_at, value: key, checked: true }, span);
         });
         Operand::Reg(out_reg)
     }

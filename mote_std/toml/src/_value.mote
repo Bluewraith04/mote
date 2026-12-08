@@ -87,13 +87,13 @@ pub enum Toml {
     }
 
     /// The `T` this TOML value decodes into, via JSON; a date-time is read as text.
-    pub fn decode<T>(self) -> Result<T, Error> { return self.to_json().decode<T>() }
+    pub fn decode<T>(self) -> Result<T, StdError> { return self.to_json().decode<T>() }
 
     /// The text of a table, an `Err` for a value that is not a table.
-    pub fn to_text(self) -> Result<String, Error> { return print(self, 0) }
+    pub fn to_text(self) -> Result<String, StdError> { return print(self, 0) }
 
     /// The text of a table with an array of several items on lines of their own.
-    pub fn pretty(self) -> Result<String, Error> { return print(self, 1) }
+    pub fn pretty(self) -> Result<String, StdError> { return print(self, 1) }
 }
 
 fn json_table(members: List<(String, Toml)>) -> Json {
@@ -119,7 +119,7 @@ fn member(members: List<(String, Toml)>, key: String) -> Toml? {
     return null
 }
 
-fn float_of(text: String) -> Result<Float, Error> {
+fn float_of(text: String) -> Result<Float, StdError> {
     if text == "nan" { return Ok(0.0 / 0.0) }
     if text == "inf" { return Ok(1.0 / 0.0) }
     if text == "-inf" { return Ok(-1.0 / 0.0) }
@@ -133,13 +133,13 @@ fn float_text(value: Float) -> String {
 }
 
 // The payload of a tagged value as text.
-fn payload_text(payload: Json) -> Result<String, Error> {
+fn payload_text(payload: Json) -> Result<String, StdError> {
     let text = payload.as_text()
     if text == null { return Err(invalid("toml: the library gave a payload that is not text")) }
     return Ok(text)
 }
 
-pub fn from_tagged(json: Json) -> Result<Toml, Error> {
+pub fn from_tagged(json: Json) -> Result<Toml, StdError> {
     let tag = json.at(0)
     let payload = json.at(1)
     if tag == null || payload == null || tag.as_text() == null { return Err(invalid("toml: the library gave a value with no tag")) }
@@ -170,7 +170,7 @@ pub fn from_tagged(json: Json) -> Result<Toml, Error> {
     }
 }
 
-fn table_of(members: List<(String, Json)>) -> Result<Toml, Error> {
+fn table_of(members: List<(String, Json)>) -> Result<Toml, StdError> {
     var out: List<(String, Toml)> = []
     for (name, value) in members {
         out.push((name, from_tagged(value)?))
@@ -208,7 +208,7 @@ fn to_tagged(value: Toml) -> Json {
     }
 }
 
-fn print(value: Toml, pretty: Int) -> Result<String, Error> {
+fn print(value: Toml, pretty: Int) -> Result<String, StdError> {
     let json = to_tagged(value).to_string().bytes()
     return call(|buffer: [UInt8]| toml_print(json, pretty, buffer))
 }

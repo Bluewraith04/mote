@@ -56,6 +56,8 @@ struct Shared<'a> {
     functions: &'a mut Arena<Function>,
     /// The function that stands for a native or intrinsic used as a value, made once.
     wrappers: &'a mut HashMap<Instance, FuncId>,
+    vtables: &'a mut Vec<crate::ir::Vtable>,
+    vtable_index: &'a mut HashMap<crate::ir::VtableKey, u32>,
     unsupported: &'a mut Vec<Unsupported>,
 }
 
@@ -78,11 +80,11 @@ pub(crate) fn lower_bodies(program: &mut Program, interner: &mut Interner) -> Lo
     }
     let mut unsupported = Vec::new();
     let mut wrappers = HashMap::new();
-    let Module { functions, instances: ids, .. } = &mut module;
+    let Module { functions, instances: ids, vtables, vtable_index, .. } = &mut module;
     for (instance, ret) in instances.iter().zip(returns) {
         let func = ids[instance];
         let Some(body) = program.bodies.remove(instance) else { continue };
-        let shared = Shared { program, interner, instances: ids, functions: &mut *functions, wrappers: &mut wrappers, unsupported: &mut unsupported };
+        let shared = Shared { program, interner, instances: ids, functions: &mut *functions, wrappers: &mut wrappers, vtables: &mut *vtables, vtable_index: &mut *vtable_index, unsupported: &mut unsupported };
         let function = Lowering::new(shared, func, FunctionKind::Instance(instance.clone()), ret, &body).run();
         program.bodies.insert(instance.clone(), body);
         functions[func] = function;
@@ -94,7 +96,7 @@ pub(crate) fn lower_bodies(program: &mut Program, interner: &mut Interner) -> Lo
             Init::TopLevel(module) => program.top_level.remove(&module),
         };
         let Some(body) = body else { continue };
-        let shared = Shared { program, interner, instances: ids, functions: &mut *functions, wrappers: &mut wrappers, unsupported: &mut unsupported };
+        let shared = Shared { program, interner, instances: ids, functions: &mut *functions, wrappers: &mut wrappers, vtables: &mut *vtables, vtable_index: &mut *vtable_index, unsupported: &mut unsupported };
         let function = Lowering::new(shared, step.func, step.kind.clone(), step.ret, &body).run();
         match step.init {
             Init::Global(def) => program.global_inits.insert(def, body),
@@ -241,6 +243,8 @@ struct Lowering<'a> {
     b: FunctionBuilder,
     functions: &'a mut Arena<Function>,
     wrappers: &'a mut HashMap<Instance, FuncId>,
+    vtables: &'a mut Vec<crate::ir::Vtable>,
+    vtable_index: &'a mut HashMap<crate::ir::VtableKey, u32>,
     regs: HashMap<Id<Local>, RegId>,
     /// The locals that live in a cell.
     cells: HashSet<Id<Local>>,
@@ -268,13 +272,13 @@ enum Cleanup {
 
 impl<'a> Lowering<'a> {
     fn new(shared: Shared<'a>, func: FuncId, kind: FunctionKind, ret: TyId, body: &'a Body) -> Self {
-        let Shared { program, interner, instances, functions, wrappers, unsupported } = shared;
+        let Shared { program, interner, instances, functions, wrappers, vtables, vtable_index, unsupported } = shared;
         let mut b = FunctionBuilder::new(kind, ret);
         if body.is_generator {
             b.set_generator();
         }
         let cells = celled_locals(body);
-        Self { program, interner, instances, body, func, ret, b, functions, wrappers, regs: HashMap::new(), cells, cell_params: Vec::new(), loops: Vec::new(), cleanups: Vec::new(), scopes: Vec::new(), detach_result: false, unsupported }
+        Self { program, interner, instances, body, func, ret, b, functions, wrappers, vtables, vtable_index, regs: HashMap::new(), cells, cell_params: Vec::new(), loops: Vec::new(), cleanups: Vec::new(), scopes: Vec::new(), detach_result: false, unsupported }
     }
 
     fn run(mut self) -> Function {

@@ -1,5 +1,5 @@
 # One case per line: rule ‖ verb ‖ source ‖ result. A rule is a left side of Syntax.md, with #n when it repeats.
-# The source escapes \n, \t and \\. The result is recorded by `MOTE_BLESS=1 cargo test -p mote-syntax grammar`.
+# The source escapes \n, \t and \\. The result is recorded by `MOTE_UPDATE_SNAPSHOTS=1 cargo test -p mote-syntax grammar`.
 # A token rule is lexed and its result is the token and comment names; a node rule is parsed and its result is the tree or the first error.
 Whitespace ‖ accept ‖ \t  \t ‖ Eof
 Whitespace ‖ reject ‖ x ‖ Ident Newline Eof
@@ -317,8 +317,8 @@ TupleType ‖ accept ‖ let a: (Int, String,) = x ‖ (let a:(Int, String) x)
 TupleType ‖ accept ‖ let a: () = x ‖ (let a:() x)
 TupleType ‖ accept ‖ let a: (Int,) = x ‖ (let a:(Int,) x)
 TupleType ‖ reject ‖ let a: (Int String) = x ‖ error: expected `)`, found a name
-FunctionType ‖ accept ‖ let f: Send (var Int, Int,) -> Int = g ‖ (let f:Send (var Int, Int) -> Int g)
-FunctionType ‖ reject ‖ let f: (Int) Int = g ‖ error: expected `=`, found a name
+FunctionType ‖ accept ‖ let f: Send fn(var Int, Int,) -> Int = g ‖ (let f:Send fn(var Int, Int) -> Int g)
+FunctionType ‖ reject ‖ let f: fn(Int) Int = g ‖ error: expected `=`, found a name
 ArrayType ‖ accept ‖ let a: [Int; 4] = x\nlet b: [Int] = y ‖ (let a:[Int; 4] x) ; (let b:[Int] y)
 ArrayType ‖ reject ‖ let a: [Int; ] = x ‖ error: expected an expression, found `]`
 UnionType ‖ accept ‖ let a: Int | String | Null = x ‖ (let a:Int | String | Null x)

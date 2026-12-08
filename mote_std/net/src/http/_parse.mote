@@ -4,14 +4,14 @@ import Reader from .._wire
 import Headers from .message
 import { MAX_HEADERS, MAX_LINE, hex_value, invalid } from ._basic
 
-pub fn failure_text(result: Result<Null, Error>) -> String {
+pub fn failure_text(result: Result<Null, StdError>) -> String {
     return match result {
         Ok(_) => ""
         Err(error) => error.message
     }
 }
 
-pub fn read_headers(var reader: Reader) -> Result<Headers, Error> {
+pub fn read_headers(var reader: Reader) -> Result<Headers, StdError> {
     var out: List<(String, String)> = []
     var count = 0
     while true {
@@ -19,7 +19,7 @@ pub fn read_headers(var reader: Reader) -> Result<Headers, Error> {
         if line == null { return Err(invalid("the stream ended inside the headers")) }
         if line.is_empty() { break }
         count += 1
-        if count > MAX_HEADERS { return Err(Error.new(ErrorKind.Unsupported, "too many headers")) }
+        if count > MAX_HEADERS { return Err(StdError.new(ErrorKind.Unsupported, "too many headers")) }
         let colon = line.find(":")
         if colon == null { return Err(invalid("a header has no colon")) }
         out.push((line.slice(0, colon).trim().to_string().to_lower(), line.slice(colon + 1, line.len()).trim().to_string()))
@@ -38,7 +38,7 @@ pub fn parse_hex(text: String) -> Int {
     return if text.trim().is_empty() { -1 } else { value }
 }
 
-pub fn read_chunked(var reader: Reader, limit: Int) -> Result<[UInt8], Error> {
+pub fn read_chunked(var reader: Reader, limit: Int) -> Result<[UInt8], StdError> {
     var body: List<UInt8> = []
     while true {
         let line = reader.line(MAX_LINE)?
@@ -47,7 +47,7 @@ pub fn read_chunked(var reader: Reader, limit: Int) -> Result<[UInt8], Error> {
         let size = parse_hex(if semicolon == null { line } else { line.slice(0, semicolon).to_string() })
         if size < 0 { return Err(invalid("a chunk size is not hex")) }
         if size == 0 { break }
-        if body.len() + size > limit { return Err(Error.new(ErrorKind.Unsupported, "body too large")) }
+        if body.len() + size > limit { return Err(StdError.new(ErrorKind.Unsupported, "body too large")) }
         let data = reader.take(size)?
         for byte in data {
             body.push(byte)
@@ -62,7 +62,7 @@ pub fn read_chunked(var reader: Reader, limit: Int) -> Result<[UInt8], Error> {
     return Ok(body.to_array())
 }
 
-pub fn read_body(var reader: Reader, headers: Headers, limit: Int) -> Result<[UInt8], Error> {
+pub fn read_body(var reader: Reader, headers: Headers, limit: Int) -> Result<[UInt8], StdError> {
     let encoding = headers["transfer-encoding"]
     if encoding != null && encoding.to_lower().contains("chunked") { return read_chunked(reader, limit) }
     let length = headers["content-length"]
@@ -72,7 +72,7 @@ pub fn read_body(var reader: Reader, headers: Headers, limit: Int) -> Result<[UI
         Err(_) => -1
     }
     if size < 0 { return Err(invalid("content-length is not a size")) }
-    if size > limit { return Err(Error.new(ErrorKind.Unsupported, "body too large")) }
+    if size > limit { return Err(StdError.new(ErrorKind.Unsupported, "body too large")) }
     return reader.take(size)
 }
 

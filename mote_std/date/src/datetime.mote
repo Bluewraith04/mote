@@ -18,7 +18,7 @@ pub struct DateTime: (Eq, Ord, Display) {
     }
 
     /// `YYYY-MM-DDTHH:MM:SS`.
-    pub fn parse(text: String) -> Result<DateTime, Error> {
+    pub fn parse(text: String) -> Result<DateTime, StdError> {
         let parts = text.split("T")
         if parts.len() != 2 { return Err(bad("a date and time", text)) }
         return Ok(DateTime { at: Date.parse(parts.get(0))?, of: TimeOfDay.parse(parts.get(1))? })

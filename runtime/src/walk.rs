@@ -187,6 +187,21 @@ impl<'a> Walk<'a> {
                         _ => self.same(held, a.add(8), b.add(8)),
                     }
                 }
+                Kind::TraitObj => {
+                    let (va, vb) = (read(a, 8) as usize, read(b, 8) as usize);
+                    if va == 0 || vb == 0 {
+                        return va == vb;
+                    }
+                    let (ha, hb) = (read(va as *const u8, 8), read(vb as *const u8, 8));
+                    let (ta, tb) = (TypeId::from_raw(ha as u32), TypeId::from_raw(hb as u32));
+                    if ta != tb {
+                        return false;
+                    }
+                    let is_box = self.table.pair_payload(ta) == PairPayload::Boxed;
+                    let pa = if (ha >> 32) != 0 || is_box { (read(a.add(8), 8) as usize + BOX_VALUE_OFFSET as usize) as *const u8 } else { a.add(8) };
+                    let pb = if (hb >> 32) != 0 || is_box { (read(b.add(8), 8) as usize + BOX_VALUE_OFFSET as usize) as *const u8 } else { b.add(8) };
+                    self.same(ta, pa, pb)
+                }
                 Kind::FixedArray(element, count) => {
                     let stride = self.stride(*element) as usize;
                     (0..*count as usize).all(|at| self.same(*element, a.add(at * stride), b.add(at * stride)))
@@ -208,6 +223,7 @@ impl<'a> Walk<'a> {
                     let (x, y) = (f32::from_bits(read(a, 4) as u32), f32::from_bits(read(b, 4) as u32));
                     if self.key { x == y || (x.to_bits() == y.to_bits()) } else { x == y }
                 }
+                Scalar::V128 => std::slice::from_raw_parts(a, 16) == std::slice::from_raw_parts(b, 16),
                 other => read(a, other.size()) == read(b, other.size()),
             }
         }
@@ -269,6 +285,7 @@ impl<'a> Walk<'a> {
                 Kind::Unit | Kind::Reserved => {}
                 Kind::Scalar(Scalar::F64) => hash_float(f64::from_bits(read(at, 8)), state),
                 Kind::Scalar(Scalar::F32) => hash_float(f64::from(f32::from_bits(read(at, 4) as u32)), state),
+                Kind::Scalar(Scalar::V128) => std::slice::from_raw_parts(at, 16).hash(state),
                 Kind::Scalar(scalar) => read(at, scalar.size()).hash(state),
                 Kind::Struct(_) => info.fields.iter().for_each(|field| self.hash(field.ty, at.add(field.offset as usize), state)),
                 Kind::Enum(_) => {
@@ -295,6 +312,21 @@ impl<'a> Walk<'a> {
                         match self.table.pair_payload(held) {
                             PairPayload::Boxed => self.hash(held, (read(at.add(8), 8) as usize + BOX_VALUE_OFFSET as usize) as *const u8, state),
                             _ => self.hash(held, at.add(8), state),
+                        }
+                    }
+                }
+                Kind::TraitObj => {
+                    let vtable = read(at, 8) as usize;
+                    if vtable == 0 {
+                        0u32.hash(state);
+                    } else {
+                        let header = read(vtable as *const u8, 8);
+                        let held = TypeId::from_raw(header as u32);
+                        held.raw().hash(state);
+                        if (header >> 32) != 0 || self.table.pair_payload(held) == PairPayload::Boxed {
+                            self.hash(held, (read(at.add(8), 8) as usize + BOX_VALUE_OFFSET as usize) as *const u8, state);
+                        } else {
+                            self.hash(held, at.add(8), state);
                         }
                     }
                 }
@@ -459,6 +491,25 @@ impl<'a> Copier<'a> {
                                 (to.add(8) as *mut u64).write_unaligned(copy);
                             }
                             _ => self.copy(held, from.add(8), to.add(8))?,
+                        }
+                    }
+                }
+                Kind::TraitObj => {
+                    std::ptr::copy_nonoverlapping(from, to, info.layout.size as usize);
+                    let vtable = read(from, 8) as usize;
+                    if vtable != 0 {
+                        let header = read(vtable as *const u8, 8);
+                        let held = TypeId::from_raw(header as u32);
+                        if (header >> 32) != 0 || self.table.pair_payload(held) == PairPayload::Boxed {
+                            let object = read(from.add(8), 8) as usize;
+                            let copy = new_object(self.context, type_of(object).raw(), 0);
+                            if copy == 0 {
+                                return None;
+                            }
+                            self.copy(held, (object + BOX_VALUE_OFFSET as usize) as *const u8, (copy as usize + BOX_VALUE_OFFSET as usize) as *mut u8)?;
+                            (to.add(8) as *mut u64).write_unaligned(copy);
+                        } else {
+                            self.copy(held, from.add(8), to.add(8))?;
                         }
                     }
                 }

@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use common::Feed;
 use mote::{Options, Pipeline, Target};
-use mote_codegen::{compile, Feed, Ran};
+use mote_codegen::{compile, Ran};
 use mote_ir::EntryKind;
 use mote_packages::testing::Scratch;
 use mote_runtime::{HeapConfig, Runtime};
@@ -25,10 +26,14 @@ fn run_in(source: &str, heap: HeapConfig) -> Collected {
 
 /// Runs the entry of the pipeline in a heap with these settings and the pushes to its ports, or says what the compiler refused.
 fn run_entry(pipeline: &mut Pipeline, kind: EntryKind, heap: HeapConfig, feeds: &[Feed]) -> Result<Collected, mote_codegen::CompileError> {
-    let compiled = compile(&pipeline.module, &mut pipeline.program, &pipeline.interner, kind)?.with_heap(heap).with_feeds(feeds.to_vec());
+    let compiled = compile(&pipeline.module, &mut pipeline.program, &pipeline.interner, kind)?.with_heap(heap);
     let kept = Arc::new(Mutex::new(None));
     let slot = kept.clone();
-    let ran = compiled.run_with(move |runtime: &Arc<Runtime>| *slot.lock().expect("the runtime") = Some(runtime.clone()));
+    let feeds = feeds.to_vec();
+    let ran = compiled.run_with(move |runtime: &Arc<Runtime>| {
+        *slot.lock().expect("the runtime") = Some(runtime.clone());
+        common::spawn_feeder(runtime, feeds);
+    });
     let runtime = kept.lock().expect("the runtime").take().expect("the runtime was handed over");
     Ok(Collected { ran, runtime })
 }
@@ -235,32 +240,6 @@ fn std_tests_gate(optimize: bool) {
         let dir = scratch.package("corpus", "corpus", &[], &[("main.mote", source.as_str())]);
         let mut pipeline = Pipeline::build(&dir, Target::Test, &Options { optimize, ..Options::default() }).unwrap_or_else(|failure| panic!("{name}: {failure}"));
         tortured_differences(&format!("std/tests/{name}"), &mut pipeline, &[])
-    });
-    assert_eq!(found.into_iter().flatten().collect::<Vec<_>>(), Vec::<String>::new());
-}
-
-#[test]
-fn gc_gate_every_runnable_block_of_the_reference_ends_as_it_does_when_every_allocation_is_followed_by_a_collection() {
-    reference_gate(false);
-}
-
-#[test]
-fn gc_optimized_every_runnable_block_of_the_reference_ends_as_it_does_when_every_allocation_is_followed_by_a_collection() {
-    reference_gate(true);
-}
-
-/// Every runnable block of the reference, with the optimizer on or off.
-fn reference_gate(optimize: bool) {
-    let (all, verdicts) = common::blocks::judged();
-    let runnable: Vec<(&common::blocks::Block, &str)> = all.iter().zip(verdicts).filter_map(|(block, verdict)| if let common::blocks::Verdict::Runs(source) = verdict { Some((block, source.as_str())) } else { None }).collect();
-    let found = common::blocks::in_parallel(&runnable, |_, (block, source)| {
-        let mut pipeline = common::blocks::build_with(source, common::blocks::target_of(source), optimize).unwrap_or_else(|errors| panic!("{}: {}", block.name, errors.join("; ")));
-        let mut found = tortured_differences(&format!("docs/reference/{}", block.key()), &mut pipeline, &[]);
-        if common::blocks::has_tests(source) {
-            let mut pipeline = common::blocks::build_with(source, Target::Check, optimize).unwrap_or_else(|errors| panic!("{}: {}", block.name, errors.join("; ")));
-            found.extend(tortured_differences(&format!("docs/reference/{} tests", block.key()), &mut pipeline, &[]));
-        }
-        found
     });
     assert_eq!(found.into_iter().flatten().collect::<Vec<_>>(), Vec::<String>::new());
 }

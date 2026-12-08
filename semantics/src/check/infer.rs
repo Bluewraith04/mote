@@ -236,7 +236,7 @@ impl Cx<'_> {
             (TyKind::Tuple(p), TyKind::Tuple(a)) if p.len() == a.len() => self.unify_all(f, &p, &a),
             (TyKind::Array(p), TyKind::Array(a)) => self.unify_in(f, p, a, true),
             (TyKind::FixedArray(p, n), TyKind::FixedArray(a, m)) => self.unify_in(f, p, a, true) && self.unify_const(f, &n, &m),
-            (TyKind::Function(p), TyKind::Function(a)) if p.params.len() == a.params.len() => {
+            (TyKind::Function(p), TyKind::Function(a)) if p.params.len() == a.params.len() && p.extern_c == a.extern_c => {
                 let params: Vec<(TyId, TyId)> = p.params.iter().zip(&a.params).map(|(p, a)| (p.ty, a.ty)).collect();
                 let mut ok = true;
                 for (p, a) in params {

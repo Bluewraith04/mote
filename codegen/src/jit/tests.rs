@@ -67,7 +67,7 @@ fn jit_a_var_parameter_adds_one_last_parameter_for_the_block_of_final_values() {
     assert_eq!(signature_of(SHAPES, "bump", false).params, [i64_, i64_, i8_, i64_]);
 }
 
-const VALUES: &str = "fn double(n: Int) -> Int {\n    return n * 2\n}\n\nfn main() {\n    let f: (Int) -> Int = double\n    println(f(2))\n}\n";
+const VALUES: &str = "fn double(n: Int) -> Int {\n    return n * 2\n}\n\nfn main() {\n    let f: fn(Int) -> Int = double\n    println(f(2))\n}\n";
 
 #[test]
 fn jit_a_function_called_through_a_closure_takes_it_after_the_context() {
@@ -78,14 +78,14 @@ fn jit_a_function_called_through_a_closure_takes_it_after_the_context() {
 
 #[test]
 fn jit_an_entry_that_returns_an_err_gives_the_message_of_its_error() {
-    let mut pipeline = built("fn main() -> Result<(), Error> {\n    println(\"before\")\n    return Err(Error.other(\"boom\"))\n}\n");
+    let mut pipeline = built("fn main() -> Result<(), StdError> {\n    println(\"before\")\n    return Err(StdError.other(\"boom\"))\n}\n");
     let ran = compile(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main).unwrap().run();
     assert_eq!((ran.output.as_str(), ran.err.as_deref(), ran.fault), ("before\n", Some("boom"), None));
 }
 
 #[test]
 fn jit_an_entry_that_returns_an_ok_has_no_error() {
-    let mut pipeline = built("fn main() -> Result<Int, Error> {\n    return Ok(3)\n}\n");
+    let mut pipeline = built("fn main() -> Result<Int, StdError> {\n    return Ok(3)\n}\n");
     let ran = compile(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main).unwrap().run();
     assert_eq!((ran.err, ran.fault), (None, None));
 }
@@ -96,27 +96,6 @@ fn jit_a_run_returns_what_it_printed() {
     let ran = compile(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main).unwrap().run();
     assert_eq!(ran.output, "1\n25\n16\n16\n");
     assert_eq!(ran.fault, None);
-}
-
-#[test]
-fn jit_the_perf_map_lists_each_function_with_its_start_size_and_name() {
-    let mut pipeline = built(CHECKS);
-    let compiled = compile(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main).unwrap();
-    let map = compiled.perf_map();
-    let mut lines: Vec<(usize, usize, &str)> = map
-        .lines()
-        .map(|line| {
-            let mut words = line.splitn(3, ' ');
-            let (start, size) = (usize::from_str_radix(words.next().unwrap(), 16).unwrap(), usize::from_str_radix(words.next().unwrap(), 16).unwrap());
-            (start, size, words.next().unwrap())
-        })
-        .collect();
-    assert!(lines.iter().any(|(_, _, name)| *name == "main") && lines.iter().any(|(_, _, name)| *name == "grow"), "{map}");
-    lines.sort();
-    for pair in lines.windows(2) {
-        assert!(pair[0].0 + pair[0].1 <= pair[1].0, "{map}");
-    }
-    assert!(lines.iter().all(|(_, size, _)| *size > 0));
 }
 
 #[test]
@@ -165,17 +144,12 @@ fn jit_each_call_has_a_descriptor_that_lists_the_words_of_the_references_and_nev
 }
 
 #[test]
-fn jit_detects_single_threaded_and_runs_direct_fast_path() {
+fn jit_runs_direct_on_os_main_thread() {
     let mut pipeline = built("import Instant from std.time\nfn main() {\n    var xs = [1, 2, 3]\n    xs.push(4)\n    println(xs.len())\n    let t = Instant.now()\n    println(t.elapsed().as_nanos() >= 0)\n}\n");
     let compiled = compile(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main).unwrap();
-    assert!(compiled.single_threaded);
     let ran = compiled.run();
     assert!(ran.fault.is_none(), "{:?}", ran.fault);
     assert_eq!(ran.output, "4\ntrue\n");
-
-    let mut spawned = built("fn main() {\n    let t = spawn { 1 + 1 }\n    println(t.await())\n}\n");
-    let compiled = compile(&spawned.module, &mut spawned.program, &spawned.interner, EntryKind::Main).unwrap();
-    assert!(!compiled.single_threaded);
 }
 
 #[test]

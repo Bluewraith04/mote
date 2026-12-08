@@ -323,7 +323,7 @@ impl Cx<'_> {
             return false;
         }
         let expected = self.program.types.subst_generic(function.params[0].ty, &owner_args);
-        arg_ty == expected || plan(self.program, arg_ty, expected).is_some()
+        arg_ty == expected || self.plan_expr(f, arg_ty, expected).is_some()
     }
 
     /// Dispatches `left <op> right` via `fwd` on `left` or `rev` on `right`, preferring `rev` when `fwd` refuses `right` and `rev` matches.
@@ -449,7 +449,7 @@ impl Cx<'_> {
             return None;
         };
         let comparable = match self.program.types.kind(ty) {
-            TyKind::Function(_) | TyKind::Any => false,
+            TyKind::Function(_) | TyKind::Any | TyKind::TraitObj { .. } => false,
             TyKind::Param { index, .. } => {
                 let eq = self.program.std.eq;
                 eq.is_some_and(|eq| f.bounds.get(*index as usize).is_some_and(|bounds| bounds.iter().any(|bound| bound.def == eq)))

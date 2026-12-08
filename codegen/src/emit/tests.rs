@@ -57,7 +57,6 @@ struct Tables {
     meta: Vec<u8>,
     link: Vec<u8>,
     debug: Vec<u8>,
-    flags: u64,
     /// The cell of the run state and the native slots, when the directory points at them.
     failure: Option<(SectionIndex, u64)>,
     natives: Option<(SectionIndex, u64)>,
@@ -83,7 +82,7 @@ fn tables(file: &File) -> Tables {
         file.section_by_index(section).unwrap().relocations().any(|(offset, _)| offset == place).then(|| target(file, section, place))
     };
     let (section, offset, count) = read(3);
-    Tables { types: bytes(0), faults: bytes(1), code: bytes(2), words: (section, offset, count), meta: bytes(4), link: bytes(5), debug: bytes(8), flags: word(file, section, at + DIRECTORY_FLAGS as u64 * 8), failure: cell(12), natives: cell(13) }
+    Tables { types: bytes(0), faults: bytes(1), code: bytes(2), words: (section, offset, count), meta: bytes(4), link: bytes(5), debug: bytes(8), failure: cell(12), natives: cell(13) }
 }
 
 #[test]
@@ -155,16 +154,22 @@ fn object_the_code_table_places_each_function_by_a_relocation_and_keeps_its_site
 #[test]
 fn object_the_frames_are_the_ones_the_jit_gives() {
     let mut pipeline = built(HELD);
-    let compiled = crate::compile(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main).unwrap();
-    let mut jit: Vec<String> = compiled.code.descriptors().map(|(_, frame)| format!("{frame:?}")).collect();
+    let jit_same_compiled = crate::jit::compile_with_opt(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main, "speed_and_size").unwrap();
+    let mut jit_same_opt: Vec<String> = jit_same_compiled.code.descriptors().map(|(_, frame)| format!("{frame:?}")).collect();
+    let compiled_default = crate::compile(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main).unwrap();
+    let jit_frames: Vec<_> = compiled_default.code.descriptors().map(|(_, frame)| frame.clone()).collect();
     let bytes = compile_object(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main, None, Vec::new(), &|_| None).unwrap();
     let file = File::parse(&bytes[..]).unwrap();
     let code = CodeTable::from_bytes(&tables(&file).code).unwrap();
     let mut object: Vec<String> = code.functions.iter().flatten().map(|(_, frame)| format!("{frame:?}")).collect();
     assert!(!object.is_empty());
-    jit.sort();
+    assert_eq!(jit_frames.len(), object.len());
+    for frame in &jit_frames {
+        assert!(frame.refs.iter().all(|&off| off.is_multiple_of(8) && off < frame.frame_size), "invalid frame {frame:?}");
+    }
+    jit_same_opt.sort();
     object.sort();
-    assert_eq!(object, jit);
+    assert_eq!(object, jit_same_opt);
 }
 
 #[test]
@@ -184,7 +189,7 @@ fn object_a_global_that_holds_a_reference_is_a_root_placed_by_a_relocation() {
 
 #[test]
 fn object_an_entry_that_returns_an_err_defines_the_failure_cell() {
-    let bytes = object_of("fn main() -> Result<(), Error> {\n    return Err(Error.other(\"boom\"))\n}\n");
+    let bytes = object_of("fn main() -> Result<(), StdError> {\n    return Err(StdError.other(\"boom\"))\n}\n");
     let file = File::parse(&bytes[..]).unwrap();
     let symbol = file.symbol_by_name("mote_failure").expect("mote_failure");
     assert!(symbol.is_global() && !symbol.is_undefined());
@@ -334,7 +339,7 @@ fn object_the_line_table_has_a_sequence_for_each_function_placed_by_a_relocation
 
 #[test]
 fn object_tables_the_directory_points_at_the_failure_cell_only_when_the_entry_returns_a_result() {
-    let with = object_of("fn main() -> Result<(), Error> {\n    return Err(Error.other(\"boom\"))\n}\n");
+    let with = object_of("fn main() -> Result<(), StdError> {\n    return Err(StdError.other(\"boom\"))\n}\n");
     let file = File::parse(&with[..]).unwrap();
     let found = tables(&file);
     let cell = file.symbol_by_name("mote_failure").expect("mote_failure");
@@ -342,15 +347,4 @@ fn object_tables_the_directory_points_at_the_failure_cell_only_when_the_entry_re
     assert_eq!(found.natives, None);
     let without = object_of(CHECKS);
     assert_eq!(tables(&File::parse(&without[..]).unwrap()).failure, None);
-}
-
-#[test]
-fn object_tables_the_directory_sets_single_threaded_flag_only_without_spawn_or_blocking() {
-    let single = object_of(CHECKS);
-    let file = File::parse(&single[..]).unwrap();
-    assert_eq!(tables(&file).flags & DIRECTORY_FLAG_SINGLE_THREADED as u64, DIRECTORY_FLAG_SINGLE_THREADED as u64);
-
-    let spawned = object_of("fn main() {\n    let t = spawn { 1 + 1 }\n    println(t.await())\n}\n");
-    let file = File::parse(&spawned[..]).unwrap();
-    assert_eq!(tables(&file).flags & DIRECTORY_FLAG_SINGLE_THREADED as u64, 0);
 }

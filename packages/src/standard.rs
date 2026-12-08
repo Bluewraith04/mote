@@ -110,7 +110,7 @@ mod tests {
         let dir = scratch.package("small", "std", &[], &[("lib.mote", ""), ("prelude.mote", ""), ("tiny.mote", "pub fn one() {}")]);
         let small = standard(Some(&dir), None).unwrap();
         assert_eq!(small.files.iter().map(|file| file.rel.as_str()).collect::<Vec<_>>(), ["lib.mote", "prelude.mote", "tiny.mote"]);
-        let root = pkg("app", &[], &[("main.mote", "import std.tiny\nimport std.string\n")]);
+        let root = pkg("app", &[], &[("main.mote", "import std.tiny\nimport std.string.*\n")]);
         let graph = build(&Packages::new(small, Vec::new(), root).unwrap(), false);
         let errors: Vec<&str> = graph.sink.iter().map(|diagnostic| diagnostic.message.as_str()).collect();
         assert_eq!(errors, ["no module `std.string`"]);

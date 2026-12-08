@@ -95,11 +95,21 @@ function Build-Library([string]$dir) {
         $destDll = Join-Path $out "$name.dll"
         Copy-Item -Force -Path $dllSrc -Destination $tmpDll
         Move-Item -Force -Path $tmpDll -Destination $destDll
+        # The staticlib, which `mote build` links in place of the DLL.
+        $libSrc = Join-Path $target "release\$name.lib"
+        if (Test-Path $libSrc) {
+            $tmpLib = Join-Path $out ".$name.lib.$PID"
+            Copy-Item -Force -Path $libSrc -Destination $tmpLib
+            Move-Item -Force -Path $tmpLib -Destination (Join-Path $out "$name.lib")
+        }
     }
 
     $expectedDll = Join-Path $out "$name.dll"
     if (-not (Test-Path $expectedDll)) {
         throw "${name}: the build wrote no $expectedDll"
+    }
+    if (-not (Test-Path (Join-Path $out "$name.lib"))) {
+        Write-Warning "${name}: no static $name.lib; executables that use it need $name.dll beside them"
     }
     Write-Output "built $expectedDll"
 }
@@ -122,13 +132,13 @@ foreach ($dirObj in (Get-ChildItem -Path $core -Directory | Sort-Object Name)) {
     if (-not (Test-DeclaresExtern $dir)) { continue }
     $builtLibs++
     if (-not (Test-HasBuilder $dir)) {
-        Write-Error "${name}: declares an external library and has no lib\build.ps1 or rust\Cargo.toml"
+        [Console]::Error.WriteLine("${name}: declares an external library and has no lib\build.ps1 or rust\Cargo.toml")
         $failed++
     } elseif (-not $check) {
         try {
             Build-Library $dir
         } catch {
-            Write-Error $_
+            [Console]::Error.WriteLine("${name}: $_")
             $failed++
         }
     }

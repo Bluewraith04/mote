@@ -1,5 +1,5 @@
 // The traits the language knows; Display, Debug and Clone have default methods that read the type through std.reflect.
-import { debug_text, duplicate, show } from std.reflect
+import std.reflect.{ debug_text, duplicate, show }
 
 pub trait Display {
     fn to_string(self) -> String {
@@ -27,8 +27,12 @@ pub trait Clone {
     }
 }
 
+pub trait From<T> {
+    fn from(value: T) -> Self
+}
+
 pub trait Closeable {
-    fn close(self) -> Result<Null, Error>
+    fn close(self) -> Result<Null, StdError>
 }
 
 // A type that can key a Map or Set: nothing in it is a Float or a collection that can change. The compiler checks it; a type does not list it.

@@ -1,0 +1,132 @@
+// High-level wrapper over the native `mote_analyzer` C ABI.
+
+import {
+    mote_analyzer_buf_free,
+    mote_analyzer_buf_read,
+    mote_analyzer_close_file,
+    mote_analyzer_completions,
+    mote_analyzer_definition,
+    mote_analyzer_diagnostics,
+    mote_analyzer_document_symbols,
+    mote_analyzer_free,
+    mote_analyzer_hover,
+    mote_analyzer_new,
+    mote_analyzer_references,
+    mote_analyzer_set_root,
+    mote_analyzer_signature_help,
+    mote_analyzer_update_file,
+} from ._lib
+
+fn read_buf(buf: Int, fallback: String) -> String {
+    if buf == 0 { return fallback }
+    var buffer: [UInt8] = [0; 4096]
+    var size = mote_analyzer_buf_read(buf, buffer)
+    if size > buffer.len() {
+        buffer = [0; size]
+        size = mote_analyzer_buf_read(buf, buffer)
+    }
+    mote_analyzer_buf_free(buf)
+    if size <= 0 { return fallback }
+    let text = String.from_bytes(buffer.slice(0, size).to_array())
+    if text == null { return fallback }
+    return text
+}
+
+/// Stateful compiler-backed analysis session for the LSP server.
+pub class Analyzer {
+    handle: AtomicInt
+
+    /// Allocates a new native analyzer session.
+    pub fn create() -> Analyzer {
+        return Analyzer { handle: AtomicInt(mote_analyzer_new()) }
+    }
+
+    /// Releases the native analyzer handle.
+    pub fn close(self) {
+        let h = self.handle.swap(0)
+        if h != 0 {
+            mote_analyzer_free(h)
+        }
+    }
+
+    /// Sets the workspace root folder (`""` clears it).
+    pub fn set_root(self, path: String) {
+        let h = self.handle.load()
+        if h != 0 {
+            mote_analyzer_set_root(h, path.bytes())
+        }
+    }
+
+    /// Stores or replaces the open in-memory buffer for `path`.
+    pub fn update_file(self, path: String, text: String) {
+        let h = self.handle.load()
+        if h != 0 {
+            mote_analyzer_update_file(h, path.bytes(), text.bytes())
+        }
+    }
+
+    /// Removes the open overlay for `path`.
+    pub fn close_file(self, path: String) {
+        let h = self.handle.load()
+        if h != 0 {
+            mote_analyzer_close_file(h, path.bytes())
+        }
+    }
+
+    /// Returns LSP `Diagnostic[]` JSON for `path`.
+    pub fn diagnostics(self, path: String) -> String {
+        let h = self.handle.load()
+        if h == 0 { return "[]" }
+        return read_buf(mote_analyzer_diagnostics(h, path.bytes()), "[]")
+    }
+
+    /// Returns LSP `[{ "uri": ..., "diagnostics": [...] }]` JSON for the workspace.
+    pub fn all_diagnostics(self) -> String {
+        let h = self.handle.load()
+        if h == 0 { return "[]" }
+        return read_buf(mote_analyzer_diagnostics(h, "".bytes()), "[]")
+    }
+
+    /// Returns LSP `Hover` JSON (`null` when absent).
+    pub fn hover(self, path: String, line: Int, col: Int) -> String {
+        let h = self.handle.load()
+        if h == 0 { return "null" }
+        return read_buf(mote_analyzer_hover(h, path.bytes(), line, col), "null")
+    }
+
+    /// Returns LSP `Location` JSON (`null` when absent).
+    pub fn definition(self, path: String, line: Int, col: Int) -> String {
+        let h = self.handle.load()
+        if h == 0 { return "null" }
+        return read_buf(mote_analyzer_definition(h, path.bytes(), line, col), "null")
+    }
+
+    /// Returns LSP `DocumentSymbol[]` JSON.
+    pub fn document_symbols(self, path: String) -> String {
+        let h = self.handle.load()
+        if h == 0 { return "[]" }
+        return read_buf(mote_analyzer_document_symbols(h, path.bytes()), "[]")
+    }
+
+    /// Returns LSP `CompletionItem[]` JSON.
+    pub fn completions(self, path: String, line: Int, col: Int) -> String {
+        let h = self.handle.load()
+        if h == 0 { return "[]" }
+        return read_buf(mote_analyzer_completions(h, path.bytes(), line, col), "[]")
+    }
+
+    /// Returns LSP `Location[]` JSON.
+    pub fn references(self, path: String, line: Int, col: Int, include_decl: Bool) -> String {
+        let h = self.handle.load()
+        if h == 0 { return "[]" }
+        let inc = if include_decl { 1 } else { 0 }
+        return read_buf(mote_analyzer_references(h, path.bytes(), line, col, inc), "[]")
+    }
+
+    /// Returns LSP `SignatureHelp` JSON (`null` when absent).
+    pub fn signature_help(self, path: String, line: Int, col: Int) -> String {
+        let h = self.handle.load()
+        if h == 0 { return "null" }
+        return read_buf(mote_analyzer_signature_help(h, path.bytes(), line, col), "null")
+    }
+}

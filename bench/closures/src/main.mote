@@ -1,4 +1,4 @@
-fn apply(f: (Int) -> Int, n: Int) -> Int {
+fn apply(f: fn(Int) -> Int, n: Int) -> Int {
     var total = 0
     var i = 0
     while i < n {

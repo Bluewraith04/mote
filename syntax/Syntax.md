@@ -165,7 +165,7 @@
 - `NullableType` ↔ `Type` `?`
 - `NullableType` of `NullableType` ↔ `Type` `??`
 - `TupleType` ↔ `(` `)` | `(` `Type` `,` `)` | `(` `Type` (`,` `Type`)+ `,`? `)`
-- `FunctionType` ↔ `Send`? `(` (`var`? `Type` (`,` `var`? `Type`)* `,`?)? `)` `->` `Type`
+- `FunctionType` ↔ `Send`? `fn` `(` (`var`? `Type` (`,` `var`? `Type`)* `,`?)? `)` (`->` `Type`)?
 - `ArrayType` ↔ `[` `Type` (`;` `Expr`)? `]`
 - `UnionType` ↔ `Type` (`|` `Type`)+
 - `SelfType` ↔ `Self`

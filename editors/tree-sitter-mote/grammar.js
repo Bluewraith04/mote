@@ -37,7 +37,6 @@ module.exports = grammar({
 
   conflicts: ($) => [
     [$._primary_pattern, $._range_operand],
-    [$.tuple_type, $.function_type],
     [$._expression, $.struct_expression, $.type_apply_callee],
     [$._expression, $.struct_expression],
     [$.module_path, $.import_name],
@@ -329,7 +328,7 @@ module.exports = grammar({
 
     // ----------------------------------------------------------------- types
 
-    _type_atom: ($) => choice($.named_type, $.generic_type, $.builtin_type, $.nullable_type, $.tuple_type, $.array_type, $.function_type, $.parenthesized_type),
+    _type_atom: ($) => choice($.named_type, $.generic_type, $.builtin_type, $.nullable_type, $.tuple_type, $.array_type, $.function_type, $.dyn_type, $.parenthesized_type),
 
     _type: ($) => choice($._type_atom, $.union_type),
 
@@ -377,7 +376,28 @@ module.exports = grammar({
 
     parenthesized_type: ($) => seq('(', $._type, ')'),
 
-    function_type: ($) => seq(optional(alias($._send_word, $.send_keyword)), '(', commaSep(seq(optional('var'), $._type)), ')', '->', $._type),
+    function_type: ($) =>
+      prec.right(
+        seq(
+          optional(choice(alias($._send_word, $.send_keyword), seq('extern', field('abi', $.string_literal)))),
+          'fn',
+          '(',
+          commaSep(seq(optional('var'), $._type)),
+          ')',
+          optional(seq('->', $._type)),
+        ),
+      ),
+
+    dyn_type: ($) =>
+      prec.right(
+        seq(
+          'dyn',
+          choice(
+            seq($.path, optional($.type_arguments)),
+            seq('(', $.path, optional($.type_arguments), repeat(seq('+', $.path, optional($.type_arguments))), ')'),
+          ),
+        ),
+      ),
 
     array_type: ($) => seq('[', $._type, optional(seq(';', $._expression)), ']'),
 
@@ -465,7 +485,7 @@ module.exports = grammar({
     _builtin_arguments: ($) => seq(alias($._call_paren, '('), commaSep(choice($.argument, $._non_ident_type)), ')'),
 
     _non_ident_type: ($) =>
-      choice($.generic_type, $.builtin_type, $.nullable_type, $.tuple_type, $.array_type, $.function_type, $.union_type),
+      choice($.generic_type, $.builtin_type, $.nullable_type, $.tuple_type, $.array_type, $.function_type, $.dyn_type, $.union_type),
 
     builtin_expression: ($) => seq('@', $.identifier, optional($.type_arguments), alias($._builtin_arguments, $.arguments)),
 

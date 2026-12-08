@@ -1,0 +1,229 @@
+// High-level TypeGPU-style kernel, fluent bind builder, and dispatch job.
+
+import std.traits.Closeable
+import { last_error } from ._errors
+import { prism_compute_pipeline_bind_layout } from ._lib
+import { BIND_RES_BUFFER, BIND_RES_SAMPLER, BIND_RES_TEXTURE, BindGroup, BindGroupLayout, ResourceBinding } from .bind
+import { GpuBuffer } from .buffer
+import { ShaderSpec } from .builder
+import { Device } from .device
+import { CommandEncoder } from .encoder
+import { ComputePipeline, ShaderModule } from .pipeline
+import { Sampler, Texture } from .render
+import { BindEntryDesc } from .schema
+
+/// Compiled compute kernel bundling shader, bind layout, pipeline, and workgroup dimensions.
+pub class ComputeKernel: (Closeable) {
+    dev: Device
+    shader: ShaderModule
+    layout: BindGroupLayout
+    pipeline: ComputePipeline
+    wx: Int
+    wy: Int
+    wz: Int
+    closed: AtomicBool
+
+    pub fn bind(self) -> BindBuilder {
+        let empty: List<ResourceBinding> = List.new()
+        return BindBuilder { kernel: self, entries: Mutex(empty) }
+    }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            let _ = self.pipeline.close()
+            let _ = self.layout.close()
+            let _ = self.shader.close()
+        }
+        return Ok(null)
+    }
+}
+
+/// Fluent builder for binding typed `GpuBuffer<T>`, `Texture`, and `Sampler` resources to a `ComputeKernel`.
+pub class BindBuilder {
+    kernel: ComputeKernel
+    entries: Mutex<List<ResourceBinding>>
+
+    pub fn add<T>(self, slot: Int, buf: GpuBuffer<T>) -> BindBuilder {
+        self.entries.lock(|var xs| {
+            xs.push(ResourceBinding {
+                binding: slot,
+                kind: BIND_RES_BUFFER,
+                handle: buf.raw(),
+                offset: 0,
+                size: buf.size_bytes(),
+            })
+        })
+        return self
+    }
+
+    pub fn add_slice<T>(self, slot: Int, buf: GpuBuffer<T>, offset_elems: Int, count_elems: Int) -> BindBuilder {
+        let elem_sz = @size_of(T)
+        self.entries.lock(|var xs| {
+            xs.push(ResourceBinding {
+                binding: slot,
+                kind: BIND_RES_BUFFER,
+                handle: buf.raw(),
+                offset: offset_elems * elem_sz,
+                size: count_elems * elem_sz,
+            })
+        })
+        return self
+    }
+
+    pub fn texture(self, slot: Int, tex: Texture) -> BindBuilder {
+        self.entries.lock(|var xs| {
+            xs.push(ResourceBinding {
+                binding: slot,
+                kind: BIND_RES_TEXTURE,
+                handle: tex.raw(),
+                offset: 0,
+                size: 0,
+            })
+        })
+        return self
+    }
+
+    pub fn sampler(self, slot: Int, smp: Sampler) -> BindBuilder {
+        self.entries.lock(|var xs| {
+            xs.push(ResourceBinding {
+                binding: slot,
+                kind: BIND_RES_SAMPLER,
+                handle: smp.raw(),
+                offset: 0,
+                size: 0,
+            })
+        })
+        return self
+    }
+
+    pub fn build(self) -> Result<ComputeJob, StdError> {
+        let n = self.entries.lock(|xs| xs.len())
+        var list = List<ResourceBinding>.with_capacity(n)
+        var i = 0
+        while i < n {
+            let idx = i
+            let item = self.entries.lock(|xs| xs[idx])
+            list.push(item)
+            i += 1
+        }
+        let group = self.kernel.dev.bind_group_ex(self.kernel.layout, list)?
+        return Ok(ComputeJob {
+            dev: self.kernel.dev,
+            kernel: self.kernel,
+            group: group,
+            closed: AtomicBool.new(false),
+        })
+    }
+}
+
+/// Bound compute pipeline ready for one-shot or multi-pass dispatch.
+pub class ComputeJob: (Closeable) {
+    dev: Device
+    kernel: ComputeKernel
+    group: BindGroup
+    closed: AtomicBool
+
+    pub fn pipeline(self) -> ComputePipeline { return self.kernel.pipeline }
+    pub fn bind_group(self) -> BindGroup { return self.group }
+
+    /// Dispatches explicit workgroup counts `(gx, gy, gz)` and waits for completion.
+    pub fn dispatch(self, gx: Int, gy: Int = 1, gz: Int = 1) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("ComputeJob is closed")) }
+        let enc = self.dev.encoder()?
+        let res = match enc.dispatch_compute(self.kernel.pipeline, self.group, gx, gy, gz) {
+            Ok(_) => enc.submit_and_wait()
+            Err(e) => Err(e)
+        }
+        let _ = enc.close()
+        return res
+    }
+
+    /// Dispatches enough workgroups to cover `(nx, ny, nz)` elements using the kernel's workgroup size.
+    pub fn dispatch_for(self, nx: Int, ny: Int = 1, nz: Int = 1) -> Result<Null, StdError> {
+        let wx = if self.kernel.wx > 0 { self.kernel.wx } else { 1 }
+        let wy = if self.kernel.wy > 0 { self.kernel.wy } else { 1 }
+        let wz = if self.kernel.wz > 0 { self.kernel.wz } else { 1 }
+        let gx = if nx <= 0 { 1 } else { (nx + wx - 1) / wx }
+        let gy = if ny <= 0 { 1 } else { (ny + wy - 1) / wy }
+        let gz = if nz <= 0 { 1 } else { (nz + wz - 1) / wz }
+        return self.dispatch(gx, gy, gz)
+    }
+
+    /// Records a compute dispatch onto an existing `CommandEncoder`.
+    pub fn record_on(self, enc: CommandEncoder, gx: Int, gy: Int = 1, gz: Int = 1) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("ComputeJob is closed")) }
+        return enc.dispatch_compute(self.kernel.pipeline, self.group, gx, gy, gz)
+    }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            let _ = self.group.close()
+        }
+        return Ok(null)
+    }
+}
+
+extend Device {
+    /// Compiles a `ShaderSpec` into a ready-to-bind `ComputeKernel`.
+    pub fn compile(self, spec: ShaderSpec) -> Result<ComputeKernel, StdError> {
+        return self.compile_wgsl(
+            spec.to_wgsl(),
+            spec.bindings(),
+            spec.workgroup_x(),
+            spec.workgroup_y(),
+            spec.workgroup_z(),
+            spec.entry_point(),
+        )
+    }
+
+    /// Compiles raw WGSL + binding descriptors into a `ComputeKernel`.
+    pub fn compile_wgsl(
+        self,
+        wgsl: String,
+        bindings: List<BindEntryDesc>,
+        wx: Int = 1,
+        wy: Int = 1,
+        wz: Int = 1,
+        entry: String = "main",
+    ) -> Result<ComputeKernel, StdError> {
+        let shader = self.shader_wgsl(wgsl)?
+        let layout = self.bind_group_layout(bindings)?
+        let pipeline = self.compute_pipeline(layout, shader, entry)?
+        return Ok(ComputeKernel {
+            dev: self,
+            shader: shader,
+            layout: layout,
+            pipeline: pipeline,
+            wx: wx,
+            wy: wy,
+            wz: wz,
+            closed: AtomicBool.new(false),
+        })
+    }
+
+    /// Compiles raw WGSL into a `ComputeKernel` using wgpu's auto-derived bind group layout.
+    pub fn compile_wgsl_auto(
+        self,
+        wgsl: String,
+        wx: Int = 1,
+        wy: Int = 1,
+        wz: Int = 1,
+        entry: String = "main",
+    ) -> Result<ComputeKernel, StdError> {
+        let shader = self.shader_wgsl(wgsl)?
+        let pipeline = self.compute_pipeline_auto(shader, entry)?
+        let lh = prism_compute_pipeline_bind_layout(pipeline.raw(), 0)
+        if lh == 0 { return Err(last_error("prism_compute_pipeline_bind_layout failed")) }
+        self.track_external(3, lh)
+        return Ok(ComputeKernel {
+            dev: self,
+            shader: shader,
+            layout: BindGroupLayout.from_raw(lh),
+            pipeline: pipeline,
+            wx: wx,
+            wy: wy,
+            wz: wz,
+            closed: AtomicBool.new(false),
+        })
+    }
+}

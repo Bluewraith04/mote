@@ -1,12 +1,19 @@
 // A growable buffer of bytes.
-import { MutSpan, Span } from std.collections
+import std.collections.{ MutSpan, Span }
 
 pub class Bytes {
     var items: List<UInt8>
 
     pub fn new() -> Bytes { return Bytes { items: [] } }
+    pub fn with_capacity(capacity: Int) -> Bytes { return Bytes { items: List<UInt8>.with_capacity(capacity) } }
+    pub fn capacity(self) -> Int { return self.items.capacity() }
+    pub fn reserve(var self, additional: Int) { self.items.reserve(additional) }
     pub fn from_array(bytes: [UInt8]) -> Bytes { return Bytes { items: bytes.to_list() } }
-    pub fn from_string(text: String) -> Bytes { return Bytes { items: text.bytes().to_list() } }
+    pub fn from_string(text: String) -> Bytes {
+        var out = Bytes.with_capacity(text.len())
+        out.extend(text.byte_span())
+        return out
+    }
     pub fn len(self) -> Int { return self.items.len() }
     pub fn is_empty(self) -> Bool { return self.items.is_empty() }
     pub fn get(self, index: Int) -> UInt8 { return self.items.get(index) }
@@ -17,6 +24,7 @@ pub class Bytes {
     pub fn push(var self, value: UInt8) { self.items.push(value) }
     pub fn pop(var self) -> UInt8? { return self.items.pop() }
     pub fn extend(var self, bytes: Span<UInt8>) {
+        self.items.reserve(bytes.len())
         var i = 0
         while i < bytes.len() {
             self.items.push(bytes.get(i))
@@ -28,7 +36,7 @@ pub class Bytes {
     pub fn slice(self, start: Int, end: Int) -> Bytes { return Bytes { items: self.items.slice(start, end).to_list() } }
     pub fn clone(self) -> Bytes { return Bytes { items: self.items.clone() } }
     pub fn to_array(self) -> [UInt8] { return self.items.to_array() }
-    pub fn to_string(self) -> String? { return String.from_bytes(self.to_array()) }
+    pub fn to_string(self) -> String? { return @__string_from_bytes(self.to_array()) }
     pub fn span(self) -> Span<UInt8> { return Span<UInt8>.from_list(self.items) }
     pub fn mut_span(var self) -> MutSpan<UInt8> { return MutSpan<UInt8>.from_list(self.items) }
     pub fn stream(self) -> Stream<UInt8> { return self.items.stream() }

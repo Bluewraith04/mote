@@ -6,7 +6,7 @@ struct Res {
     }
 }
 
-fn work() -> Result<Int, Error> {
+fn work() -> Result<Int, StdError> {
     let n = 0
     with r = Res { id: 1 } {
         scope {

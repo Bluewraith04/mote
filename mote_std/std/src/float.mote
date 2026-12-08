@@ -1,6 +1,6 @@
 // Methods and trait conformances for floating-point types.
 import std.numeric as n
-import { Clone, Debug, Display, Eq, Ord } from std.traits
+import std.traits.{ Clone, Debug, Display, Eq, Ord }
 
 extend Float: (Display, Debug, Eq, Ord, Clone) {
     pub fn eq(self, other: Float) -> Bool { return self == other }

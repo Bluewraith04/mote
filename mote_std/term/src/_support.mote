@@ -3,7 +3,7 @@
 pub let END_OF_INPUT = -4096
 pub let SAVED_SIZE = 36
 
-pub fn failure(code: Int, what: String) -> Error {
+pub fn failure(code: Int, what: String) -> StdError {
     let errno = -code
     var kind = ErrorKind.Other
     var text = "error ${errno}"
@@ -18,7 +18,7 @@ pub fn failure(code: Int, what: String) -> Error {
         kind = ErrorKind.InvalidData
         text = "invalid argument"
     }
-    return Error.new(kind, "${what}: ${text}")
+    return StdError.new(kind, "${what}: ${text}")
 }
 
 pub fn text_of(bytes: [UInt8]) -> String? {

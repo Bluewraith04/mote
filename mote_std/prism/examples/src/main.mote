@@ -1,0 +1,66 @@
+// Entry point for `gpu_examples`: runs offscreen PPM demos or the live windowed demo.
+
+import { create_dir_all } from fs
+import { args, eprintln, exit, println } from std.io
+import { run as run_cube } from .cube
+import { run as run_particles } from .particles
+import { run as run_quad } from .quad
+import { run as run_sprites } from .sprites
+import { run as run_triangle } from .triangle
+import { run as run_window } from .window
+
+fn run_one(name: String, out_dir: String) -> Result<Null, StdError> {
+    if name == "triangle" {
+        let p = run_triangle(out_dir)?
+        println("wrote ${p}")
+        return Ok(null)
+    }
+    if name == "quad" {
+        let p = run_quad(out_dir)?
+        println("wrote ${p}")
+        return Ok(null)
+    }
+    if name == "cube" {
+        let p = run_cube(out_dir)?
+        println("wrote ${p}")
+        return Ok(null)
+    }
+    if name == "sprites" {
+        let p = run_sprites(out_dir)?
+        println("wrote ${p}")
+        return Ok(null)
+    }
+    if name == "particles" {
+        let p = run_particles(out_dir)?
+        println("wrote ${p}")
+        return Ok(null)
+    }
+    if name == "window" {
+        return run_window()
+    }
+    if name == "all" {
+        run_one("triangle", out_dir)?
+        run_one("quad", out_dir)?
+        run_one("cube", out_dir)?
+        run_one("sprites", out_dir)?
+        run_one("particles", out_dir)?
+        return Ok(null)
+    }
+    return Err(StdError.other("unknown example '${name}' (expected: triangle, quad, cube, sprites, particles, window, all)"))
+}
+
+pub fn main() {
+    let argv = args()
+    let mode = if argv.len() > 0 { argv[0] } else { "all" }
+    let out_dir = if argv.len() > 1 { argv[1] } else { "mote_gpu_out" }
+    if mode != "window" {
+        let _ = create_dir_all(out_dir)
+    }
+    match run_one(mode, out_dir) {
+        Ok(_) => {}
+        Err(e) => {
+            eprintln("error: ${e}")
+            exit(1)
+        }
+    }
+}

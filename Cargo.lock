@@ -260,6 +260,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
 
 [[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "flate2"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -366,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "mote"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mote-base",
  "mote-codegen",
@@ -380,18 +390,28 @@ dependencies = [
 
 [[package]]
 name = "mote-abi"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mote-base",
 ]
 
 [[package]]
+name = "mote-analyzer"
+version = "0.2.2"
+dependencies = [
+ "mote-base",
+ "mote-packages",
+ "mote-semantics",
+ "mote-syntax",
+]
+
+[[package]]
 name = "mote-base"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "mote-codegen"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -413,18 +433,19 @@ dependencies = [
 
 [[package]]
 name = "mote-heap"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mote-abi",
 ]
 
 [[package]]
 name = "mote-integration"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mote",
  "mote-abi",
  "mote-codegen",
+ "mote-heap",
  "mote-ir",
  "mote-packages",
  "mote-runtime",
@@ -435,7 +456,7 @@ dependencies = [
 
 [[package]]
 name = "mote-ir"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mote-abi",
  "mote-base",
@@ -444,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "mote-packages"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "flate2",
  "mote-abi",
@@ -452,12 +473,13 @@ dependencies = [
  "mote-semantics",
  "mote-syntax",
  "sha2",
+ "tar",
  "zip",
 ]
 
 [[package]]
 name = "mote-runtime"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mote-abi",
  "mote-base",
@@ -467,14 +489,14 @@ dependencies = [
 
 [[package]]
 name = "mote-scheduler"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mote-abi",
 ]
 
 [[package]]
 name = "mote-semantics"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mote-abi",
  "mote-base",
@@ -483,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "mote-syntax"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "mote-base",
 ]
@@ -617,6 +639,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]

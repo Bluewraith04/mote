@@ -45,6 +45,7 @@ const FREE: Ctx = Ctx { head: Head::Free, no_range: false, no_union: false, no_g
 struct Words {
     test: Symbol,
     send: Symbol,
+    dyn_kw: Symbol,
     wildcard: Symbol,
     from: Symbol,
     extend: Symbol,
@@ -53,6 +54,7 @@ struct Words {
     type_arg: Symbol,
     field_type: Symbol,
     variant_field_type: Symbol,
+    c_abi: Symbol,
 }
 
 struct Parser<'a> {
@@ -82,6 +84,7 @@ impl<'a> Parser<'a> {
         let words = Words {
             test: interner.intern("test"),
             send: interner.intern("Send"),
+            dyn_kw: interner.intern("dyn"),
             wildcard: interner.intern("_"),
             from: interner.intern("from"),
             extend: interner.intern("extend"),
@@ -90,6 +93,7 @@ impl<'a> Parser<'a> {
             type_arg: interner.intern("TypeArg"),
             field_type: interner.intern("FieldType"),
             variant_field_type: interner.intern("VariantFieldType"),
+            c_abi: interner.intern("C"),
         };
         Parser {
             ast,

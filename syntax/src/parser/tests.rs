@@ -211,6 +211,7 @@ fn type_arguments_need_a_call_or_member_after_them() {
     assert_eq!(tree("a < b && c > d"), "(&& (< a b) (> c d))");
     assert_eq!(tree("Map<String, List<Int>>()"), "(call (apply Map String List<Int>))");
     assert_eq!(tree("std.Box<Int>(3)"), "(call (apply std.Box Int) 3)");
+    assert_eq!(tree("v.to<fn(Int) -> Int>()"), "(call (apply v.to fn(Int) -> Int))");
 }
 
 #[test]
@@ -335,14 +336,21 @@ fn types() {
     assert_eq!(tree("let a: (Int,) = x"), "(let a:(Int,) x)");
     assert_eq!(tree("let a: () = x"), "(let a:() x)");
     assert_eq!(tree("let a: (Int) = x"), "(let a:(Int) x)");
-    assert_eq!(tree("let a: (Int, var String) -> Bool = x"), "(let a:(Int, var String) -> Bool x)");
-    assert_eq!(tree("let a: Send (Int) -> Int = x"), "(let a:Send (Int) -> Int x)");
-    assert_eq!(tree("let a: () -> Int? = x"), "(let a:() -> Int? x)");
+    assert_eq!(tree("let a: fn(Int, var String) -> Bool = x"), "(let a:fn(Int, var String) -> Bool x)");
+    assert_eq!(tree("let a: Send fn(Int) -> Int = x"), "(let a:Send fn(Int) -> Int x)");
+    assert_eq!(tree("let a: extern \"C\" fn(Int32, Int32) -> Int32 = x"), "(let a:extern \"C\" fn(Int32, Int32) -> Int32 x)");
+    assert_eq!(tree("let a: extern \"C\" fn(Pointer<Int32>) = x"), "(let a:extern \"C\" fn(Pointer<Int32>) -> () x)");
+    assert_eq!(tree("let a: (extern \"C\" fn(Int32) -> Int32)? = x"), "(let a:(extern \"C\" fn(Int32) -> Int32)? x)");
+    assert_eq!(tree("let a: fn() -> Int? = x"), "(let a:fn() -> Int? x)");
     assert_eq!(tree("let a: [Int] = x"), "(let a:[Int] x)");
     assert_eq!(tree("let a: [UInt8; 16] = x"), "(let a:[UInt8; 16] x)");
     assert_eq!(tree("let a: Int | String = x"), "(let a:Int | String x)");
     assert_eq!(tree("let a: std.json.Value = x"), "(let a:std.json.Value x)");
     assert_eq!(tree("let a: Self = x"), "(let a:Self x)");
+    assert_eq!(tree("let a: dyn Show = x"), "(let a:dyn Show x)");
+    assert_eq!(tree("let a: dyn (Show + Send) = x"), "(let a:dyn (Show + Send) x)");
+    assert_eq!(tree("let a: dyn Box<Int> = x"), "(let a:dyn Box<Int> x)");
+    assert_eq!(tree("let dyn = 1"), "(let dyn 1)");
 }
 
 #[test]

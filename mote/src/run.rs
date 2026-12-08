@@ -1,7 +1,6 @@
 //! Runs the program of a pipeline on compiled code.
 
 use mote_base::{render, Diagnostic, Span};
-pub use mote_codegen::Feed;
 use mote_codegen::LinkError;
 use mote_ir::EntryKind;
 use mote_packages::{library_file, Location};
@@ -68,8 +67,6 @@ fn block_place(pipeline: &Pipeline, span: Span) -> String {
 pub struct Settings {
     /// Worker threads of the scheduler.
     pub workers: Option<usize>,
-    /// Runs on one worker with a virtual clock in the order the seed gives.
-    pub seed: Option<u64>,
     /// The most bytes the heap holds.
     pub max_heap: Option<usize>,
     /// Keeps the heap report of the run.
@@ -78,11 +75,13 @@ pub struct Settings {
     pub live: bool,
     /// The arguments `std.io.args` gives.
     pub args: Vec<String>,
+    /// Cranelift JIT optimization level (`"none"`, `"speed"`, or `"speed_and_size"`).
+    pub opt_level: Option<String>,
 }
 
 impl Settings {
     fn scheduler(&self) -> mote_scheduler::Config {
-        let mut config = self.seed.map_or_else(mote_scheduler::Config::new, mote_scheduler::Config::seeded);
+        let mut config = mote_scheduler::Config::new();
         if let Some(workers) = self.workers {
             config.workers = workers;
         }
@@ -108,17 +107,12 @@ pub struct Finished {
 
 /// Runs start-up and `main`.
 pub fn run_main(pipeline: &mut Pipeline) -> Result<MainRun, Failure> {
-    run_main_fed(pipeline, &[])
-}
-
-/// Like `run_main`, with the feeds pushed to the ports `main` opens.
-pub fn run_main_fed(pipeline: &mut Pipeline, feeds: &[Feed]) -> Result<MainRun, Failure> {
-    Ok(compiled_main(pipeline, feeds, &Settings::default())?.run)
+    Ok(compiled_main(pipeline, &Settings::default())?.run)
 }
 
 /// Like `run_main`, on the settings.
 pub fn run_main_with(pipeline: &mut Pipeline, settings: &Settings) -> Result<Finished, Failure> {
-    compiled_main(pipeline, &[], settings)
+    compiled_main(pipeline, settings)
 }
 
 /// The file the loader opens for each library of the program, in the order of its link table.
@@ -136,10 +130,10 @@ fn link_failure(pipeline: &Pipeline, error: &LinkError) -> Failure {
 }
 
 /// Compiles the program and runs start-up and `main` on the machine code.
-fn compiled_main(pipeline: &mut Pipeline, feeds: &[Feed], settings: &Settings) -> Result<Finished, Failure> {
+fn compiled_main(pipeline: &mut Pipeline, settings: &Settings) -> Result<Finished, Failure> {
     let error_text = pipeline.error_text.as_ref().and_then(|instance| pipeline.module.function(instance));
-    let compiled = mote_codegen::compile_with(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main, error_text).map_err(compile_failure)?;
-    let mut compiled = compiled.with_libraries(library_files(pipeline)).with_feeds(feeds.to_vec()).with_heap(settings.heap()).with_scheduler(settings.scheduler()).with_args(settings.args.clone());
+    let compiled = mote_codegen::compile_with_opt_level(&pipeline.module, &mut pipeline.program, &pipeline.interner, EntryKind::Main, error_text, settings.opt_level.as_deref().unwrap_or("none")).map_err(compile_failure)?;
+    let mut compiled = compiled.with_libraries(library_files(pipeline)).with_heap(settings.heap()).with_scheduler(settings.scheduler()).with_args(settings.args.clone());
     if settings.live {
         compiled = compiled.with_sink(Box::new(std::io::stdout()));
     }
@@ -356,7 +350,7 @@ mod tests {
         let source = "enum Bad {\n    Missing(String)\n    Full\n}\n\nfn main() -> Result<Int, Bad> {\n    println(\"a\")\n    return Err(Missing(\"disk\"))\n}\n";
         let run = run_main(&mut build(source, Target::Run)).unwrap();
         assert_eq!(run, MainRun { output: "a\n".into(), ended: Ended::Err("Missing(\"disk\")".into()) });
-        let source = "fn main() -> Result<(), Error> {\n    return Err(Error.other(\"boom\"))\n}\n";
+        let source = "fn main() -> Result<(), StdError> {\n    return Err(StdError.other(\"boom\"))\n}\n";
         let run = run_main(&mut build(source, Target::Run)).unwrap();
         assert_eq!(run.ended, Ended::Err("boom".into()));
     }
@@ -370,13 +364,13 @@ mod tests {
 
     #[test]
     fn run_tests_main_that_returns_ok_ends_with_code_0() {
-        let run = ran("fn main() -> Result<(), Error> {\n    println(\"x\")\n    return Ok(())\n}\n");
+        let run = ran("fn main() -> Result<(), StdError> {\n    println(\"x\")\n    return Ok(())\n}\n");
         assert_eq!(run, MainRun { output: "x\n".into(), ended: Ended::Returned });
     }
 
     #[test]
     fn run_tests_main_that_returns_an_error_prints_its_message_and_ends_with_code_1() {
-        let run = ran("fn main() -> Result<(), Error> {\n    println(\"before\")\n    return Err(Error.other(\"boom\"))\n}\n");
+        let run = ran("fn main() -> Result<(), StdError> {\n    println(\"before\")\n    return Err(StdError.other(\"boom\"))\n}\n");
         assert_eq!(run, MainRun { output: "before\n".into(), ended: Ended::Err("boom".into()) });
         assert_eq!((run.code(), run.failure().as_deref()), (1, Some("error: boom\n")));
     }

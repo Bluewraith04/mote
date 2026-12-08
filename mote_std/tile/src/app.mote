@@ -12,46 +12,46 @@ pub fn lay_out(root: Element, rows: Int, cols: Int) -> Painted {
 
 struct KeyBinding<S> {
     spec: String
-    run: (var S) -> Null
+    run: fn(var S) -> Null
 }
 
 /// A terminal program over the state: `view` makes the elements of a state, and the handlers on them change it. `App(state, view).run()` takes the terminal until a quit key is pressed.
 pub class App<S> {
     state: S
-    view: (S) -> Element
+    view: fn(S) -> Element
     keys: List<KeyBinding<S>>
     quits: List<String>
     tick_ms: Int
-    ticker: ((var S) -> Null)?
+    ticker: (fn(var S) -> Null)?
     reports_mouse: Bool
-    done: ((S) -> Bool)?
+    done: (fn(S) -> Bool)?
 
     /// Ends the run when `done` answers true for the state after an event.
-    pub fn quit_when(self, done: (S) -> Bool) -> App<S> {
+    pub fn quit_when(self, done: fn(S) -> Bool) -> App<S> {
         return App { state: self.state, view: self.view, keys: self.keys, quits: self.quits, tick_ms: self.tick_ms, ticker: self.ticker, reports_mouse: self.reports_mouse, done: done }
     }
 
     /// An app that reports the mouse and has no timer.
-    pub fn new(state: S, view: (S) -> Element) -> App<S> {
+    pub fn new(state: S, view: fn(S) -> Element) -> App<S> {
         return App { state: state, view: view, keys: [], quits: [], tick_ms: 0, ticker: null, reports_mouse: true, done: null }
     }
 
     /// Runs when the key is pressed; the key is written as `KeyEvent` shows it: `q`, `Enter`, `Up`, `Ctrl+c`, `F5`.
-    pub fn on_key(self, key: String, run: (var S) -> Null) -> App<S> {
-        var keys = self.keys
+    pub fn on_key(self, key: String, run: fn(var S) -> Null) -> App<S> {
+        var keys = self.keys.clone()
         keys.push(KeyBinding { spec: key, run: run })
         return App { state: self.state, view: self.view, keys: keys, quits: self.quits, tick_ms: self.tick_ms, ticker: self.ticker, reports_mouse: self.reports_mouse, done: self.done }
     }
 
     /// Ends the run when the key is pressed.
     pub fn quit_on(self, key: String) -> App<S> {
-        var quits = self.quits
+        var quits = self.quits.clone()
         quits.push(key)
         return App { state: self.state, view: self.view, keys: self.keys, quits: quits, tick_ms: self.tick_ms, ticker: self.ticker, reports_mouse: self.reports_mouse, done: self.done }
     }
 
     /// Runs every `ms` milliseconds.
-    pub fn every(self, ms: Int, run: (var S) -> Null) -> App<S> {
+    pub fn every(self, ms: Int, run: fn(var S) -> Null) -> App<S> {
         return App { state: self.state, view: self.view, keys: self.keys, quits: self.quits, tick_ms: ms, ticker: run, reports_mouse: self.reports_mouse, done: self.done }
     }
 
@@ -61,12 +61,12 @@ pub class App<S> {
     }
 
     /// Runs on the terminal of the process; gives the last state.
-    pub fn run(self) -> Result<S, Error> {
+    pub fn run(self) -> Result<S, StdError> {
         return self.run_on(Terminal.stdio())
     }
 
     /// Runs on a terminal, which a pseudo-terminal can be in a test.
-    pub fn run_on(self, var terminal: Terminal) -> Result<S, Error> {
+    pub fn run_on(self, var terminal: Terminal) -> Result<S, StdError> {
         let make = self.view
         return run(terminal, self.state, |current: S| build(make(current)).view, |current: S, input: Input| self.step(terminal, current, input), Options { tick_ms: self.tick_ms, mouse: self.reports_mouse })
     }
@@ -120,8 +120,8 @@ pub class App<S> {
 }
 
 // The handler of the view under the cell, or the nearest one around it: the last area in paint order that holds the cell and has a handler.
-fn click_at(painted: Painted, clicks: List<Click>, row: Int, col: Int) -> ((Any) -> Any)? {
-    var found: ((Any) -> Any)? = null
+fn click_at(painted: Painted, clicks: List<Click>, row: Int, col: Int) -> (fn(Any) -> Any)? {
+    var found: (fn(Any) -> Any)? = null
     for area in painted.areas {
         if row < area.row || row >= area.row + area.rows || col < area.col || col >= area.col + area.cols { continue }
         for each in clicks {

@@ -98,23 +98,23 @@ pub struct Style: (Eq) {
 }
 
 /// Text with a style. Each modifier answers a changed copy, and in a string the span is the text between the codes that set the style and the code that resets it: `"${paint("full").fg(Color.Red).bold()}"`.
-pub struct Span: (Display) {
+pub struct StyledSpan: (Display) {
     pub text: String
     pub look: Style
 
-    pub fn fg(self, color: Color) -> Span {
-        return Span { text: self.text, look: Style { fg: color, bg: self.look.bg, bold: self.look.bold, dim: self.look.dim, italic: self.look.italic, underline: self.look.underline, reverse: self.look.reverse } }
+    pub fn fg(self, color: Color) -> StyledSpan {
+        return StyledSpan { text: self.text, look: Style { fg: color, bg: self.look.bg, bold: self.look.bold, dim: self.look.dim, italic: self.look.italic, underline: self.look.underline, reverse: self.look.reverse } }
     }
 
-    pub fn bg(self, color: Color) -> Span {
-        return Span { text: self.text, look: Style { fg: self.look.fg, bg: color, bold: self.look.bold, dim: self.look.dim, italic: self.look.italic, underline: self.look.underline, reverse: self.look.reverse } }
+    pub fn bg(self, color: Color) -> StyledSpan {
+        return StyledSpan { text: self.text, look: Style { fg: self.look.fg, bg: color, bold: self.look.bold, dim: self.look.dim, italic: self.look.italic, underline: self.look.underline, reverse: self.look.reverse } }
     }
 
-    pub fn bold(self) -> Span { return Span { text: self.text, look: self.look + Style { bold: true } } }
-    pub fn dim(self) -> Span { return Span { text: self.text, look: self.look + Style { dim: true } } }
-    pub fn italic(self) -> Span { return Span { text: self.text, look: self.look + Style { italic: true } } }
-    pub fn underline(self) -> Span { return Span { text: self.text, look: self.look + Style { underline: true } } }
-    pub fn reverse(self) -> Span { return Span { text: self.text, look: self.look + Style { reverse: true } } }
+    pub fn bold(self) -> StyledSpan { return StyledSpan { text: self.text, look: self.look + Style { bold: true } } }
+    pub fn dim(self) -> StyledSpan { return StyledSpan { text: self.text, look: self.look + Style { dim: true } } }
+    pub fn italic(self) -> StyledSpan { return StyledSpan { text: self.text, look: self.look + Style { italic: true } } }
+    pub fn underline(self) -> StyledSpan { return StyledSpan { text: self.text, look: self.look + Style { underline: true } } }
+    pub fn reverse(self) -> StyledSpan { return StyledSpan { text: self.text, look: self.look + Style { reverse: true } } }
 
     pub fn to_string(self) -> String {
         return self.look.codes() + self.text + reset_style()
@@ -122,6 +122,6 @@ pub struct Span: (Display) {
 }
 
 /// Text with no style yet; chain `fg`, `bg`, `bold` and the rest.
-pub fn paint(text: String) -> Span {
-    return Span { text: text, look: Style {} }
+pub fn paint(text: String) -> StyledSpan {
+    return StyledSpan { text: text, look: Style {} }
 }

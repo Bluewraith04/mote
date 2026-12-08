@@ -1,0 +1,106 @@
+import std.test.assert
+import {
+    Vec4f,
+    bind_layout,
+    compute,
+    fragment,
+    validate_uniform_layout,
+    vertex,
+    wgsl_struct,
+} from prism
+
+struct GemmParams {
+    m: UInt32
+    n: UInt32
+    k: UInt32
+    alpha: Float32
+}
+
+struct BadUniform {
+    count: UInt32
+}
+
+test "comptime wgsl_struct and std140 alignment check" {
+    let s = wgsl_struct<GemmParams>()
+    assert(s.contains("struct GemmParams {"))
+    assert(s.contains("m: u32,"))
+    assert(s.contains("alpha: f32,"))
+    assert(validate_uniform_layout<GemmParams>().is_ok())
+    assert(validate_uniform_layout<BadUniform>().is_err())
+}
+
+test "bind_layout preamble emission" {
+    let pre = bind_layout()
+        .uniform<GemmParams>(0, "params")
+        .storage_read<Float32>(1, "a")
+        .storage_read<Float32>(2, "b")
+        .storage_rw<Float32>(3, "c")
+        .to_wgsl_preamble()
+    assert(pre.contains("struct GemmParams {"))
+    assert(pre.contains("@group(0) @binding(0) var<uniform> params: GemmParams;"))
+    assert(pre.contains("@group(0) @binding(1) var<storage, read> a: array<f32>;"))
+    assert(pre.contains("@group(0) @binding(3) var<storage, read_write> c: array<f32>;"))
+}
+
+test "shader builder vector add WGSL" {
+    let spec = compute(64, 1, 1, |var s| {
+        let p = s.uniform<GemmParams>(0, 0)
+        let a = s.storage_read<Float32>(0, 1)
+        let b = s.storage_read<Float32>(0, 2)
+        var out = s.storage_rw<Float32>(0, 3)
+
+        let idx = s.global_invocation_id().x()
+        let n = p.get_u32("n")
+        s.if_(idx < n, || {
+            out.set(idx, a[idx] + b[idx])
+        })
+    })
+    let wgsl = spec.to_wgsl()
+    assert(wgsl.contains("@compute @workgroup_size(64, 1, 1)"))
+    assert(wgsl.contains("var<uniform> u_0: GemmParams;"))
+    assert(wgsl.contains("buf_3[gid.x] = (buf_1[gid.x] + buf_2[gid.x]);"))
+    assert(spec.bindings().len() == 4)
+}
+
+test "shader builder gemm and workgroup barrier WGSL" {
+    let spec = compute(16, 16, 1, |var s| {
+        let p = s.uniform<GemmParams>(0, 0)
+        let a = s.storage_read<Float32>(0, 1)
+        let b = s.storage_read<Float32>(0, 2)
+        var c = s.storage_rw<Float32>(0, 3)
+        var tile = s.workgroup_array<Float32>(256)
+
+        let gid = s.global_invocation_id()
+        let lid = s.local_invocation_id()
+        let row = gid.y()
+        let col = gid.x()
+        let n = p.get_u32("n")
+
+        tile.set(lid.y() * s.lit_u32(16 as UInt32) + lid.x(), s.lit_f32(0.0 as Float32))
+        s.workgroup_barrier()
+
+        s.if_((row < n).and(col < n), || {
+            var acc = s.var_f32(0.0 as Float32)
+            s.for_range(0 as UInt32, n, |k| {
+                acc.add_assign(a[row * n + k] * b[k * n + col])
+            })
+            c.set(row * n + col, acc.val() * p.get_f32("alpha"))
+        })
+    })
+    let wgsl = spec.to_wgsl()
+    assert(wgsl.contains("var<workgroup> wg_4: array<f32, 256>;"))
+    assert(wgsl.contains("workgroupBarrier();"))
+    assert(wgsl.contains("for (var i_6: u32 = 0u;"))
+    assert(wgsl.contains("v_5 += (buf_1[((gid.y * u_0.n) + i_6)] * buf_2[((i_6 * u_0.n) + gid.x)]);"))
+}
+
+test "vertex and fragment shader skeletons" {
+    let vs = vertex(|var s| {
+        s.return_val(s.raw_expr<Vec4f>("vec4<f32>(0.0, 0.0, 0.0, 1.0)"))
+    })
+    let fs = fragment(|var s| {
+        s.return_val(s.raw_expr<Vec4f>("vec4<f32>(1.0, 0.0, 0.0, 1.0)"))
+    })
+    assert(vs.to_wgsl().contains("@vertex"))
+    assert(fs.to_wgsl().contains("@fragment"))
+}

@@ -5,6 +5,7 @@ use mote_syntax::{Ident, LiteralPattern, PatternKind};
 use super::FnCx;
 use crate::cx::Cx;
 use crate::defs::{DefId, Field, Payload, Resolved};
+use crate::ide::RefTarget;
 use crate::tree::{FieldPattern, Literal, Local, LocalKind, Pattern, PatternKind as Tree};
 use crate::types::{GenericArg, TyId, TyKind};
 
@@ -118,6 +119,7 @@ impl Cx<'_> {
                     self.error(name.span, format!("`{}` has a payload", self.text(name.name)));
                     return Some(Tree::Error);
                 }
+                self.record_ref(name.span, RefTarget::Variant { owner: def, index: index as u32 });
                 Some(Tree::Variant { variant: index as u32, fields: Vec::new() })
             }
             _ => None,
@@ -235,7 +237,7 @@ impl Cx<'_> {
         }
         match self.program.types.kind(subject) {
             TyKind::Union(members) => members.contains(&member),
-            TyKind::Any => true,
+            TyKind::Any | TyKind::TraitObj { .. } => true,
             TyKind::Optional(inner) => member == TyId::UNIT || self.holds_member(*inner, member),
             _ => false,
         }
@@ -263,11 +265,14 @@ impl Cx<'_> {
             }
         }
         let index = self.program.defs[def].enum_def().expect("an enum").variants.iter().position(|variant| variant.name == last.name);
-        if index.is_none() {
+        if let Some(index) = index {
+            self.record_ref(last.span, RefTarget::Variant { owner: def, index: index as u32 });
+            Some((def, args, index))
+        } else {
             let message = format!("{} has no variant `{}`", self.show_ty(ty), self.text(last.name));
             self.error(last.span, message);
+            None
         }
-        Some((def, args, index?))
     }
 
     fn unit_pattern(&mut self, f: &FnCx, path: &ast::Path, ty: TyId) -> Tree {
@@ -322,6 +327,7 @@ impl Cx<'_> {
         if let Some(Resolved::Def(def)) = self.quiet_path(f.module, &names)
             && self.program.defs[def].record().is_some()
         {
+            let _ = self.resolve_path(f.module, path);
             let TyKind::Adt { def: subject, args } = self.program.types.kind(ty).clone() else {
                 if ty != TyId::ERROR {
                     let message = format!("expected {}, found {}", self.show_ty(ty), self.text(self.program.defs[def].name));
@@ -336,7 +342,7 @@ impl Cx<'_> {
             }
             let fields = self.program.defs[def].record().expect("a record").fields.clone();
             let outside = self.program.defs[def].module != f.module;
-            return Tree::Record { fields: self.field_patterns(f, pcx, &fields, &args, written, rest, outside, span) };
+            return Tree::Record { fields: self.field_patterns(f, pcx, Some(def), &fields, &args, written, rest, outside, span) };
         }
         let Some((def, args, index)) = self.pattern_variant(f, path, ty) else { return Tree::Error };
         let variant = &self.program.defs[def].enum_def().expect("an enum").variants[index];
@@ -345,11 +351,11 @@ impl Cx<'_> {
             self.error(span, message);
             return Tree::Error;
         };
-        Tree::Variant { variant: index as u32, fields: self.field_patterns(f, pcx, &fields, &args, written, rest, false, span) }
+        Tree::Variant { variant: index as u32, fields: self.field_patterns(f, pcx, None, &fields, &args, written, rest, false, span) }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn field_patterns(&mut self, f: &mut FnCx, pcx: &mut PatternCx, fields: &[Field], args: &[GenericArg], written: &[ast::FieldPattern], rest: bool, outside: bool, span: mote_base::Span) -> Vec<FieldPattern> {
+    fn field_patterns(&mut self, f: &mut FnCx, pcx: &mut PatternCx, owner_record: Option<DefId>, fields: &[Field], args: &[GenericArg], written: &[ast::FieldPattern], rest: bool, outside: bool, span: mote_base::Span) -> Vec<FieldPattern> {
         let mut seen = vec![false; fields.len()];
         let mut out = Vec::new();
         for entry in written {
@@ -366,6 +372,9 @@ impl Cx<'_> {
             if outside && !fields[index].is_pub {
                 self.error(entry.name.span, format!("`{text}` is private"));
                 continue;
+            }
+            if let Some(owner) = owner_record {
+                self.record_ref(entry.name.span, RefTarget::Field { owner, index: index as u32 });
             }
             let field_ty = self.program.types.subst_generic(fields[index].ty, args);
             let pattern = match entry.pattern {

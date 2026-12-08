@@ -27,6 +27,7 @@ const ARRAY: u8 = 10;
 const LIST: u8 = 11;
 const CLOSURE: u8 = 12;
 const HANDLE: u8 = 13;
+const TRAIT_OBJ: u8 = 14;
 
 /// A type table serialized to bytes.
 #[derive(Debug, PartialEq)]
@@ -88,6 +89,7 @@ fn write_kind(writer: &mut Writer, kind: &Kind) -> Result<(), ()> {
         }
         Kind::Optional(inner) => one(writer, OPTIONAL, *inner),
         Kind::Pair => writer.u8(PAIR),
+        Kind::TraitObj => writer.u8(TRAIT_OBJ),
         Kind::FixedArray(element, count) => {
             writer.u8(FIXED_ARRAY);
             writer.type_id(*element);
@@ -133,6 +135,7 @@ fn read_kind(reader: &mut Reader) -> Result<Kind, BytesError> {
         ENUM => Kind::Enum((0..reader.count(4)?).map(|_| read_ids(reader)).collect::<Result<_, _>>()?),
         OPTIONAL => Kind::Optional(reader.type_id()?),
         PAIR => Kind::Pair,
+        TRAIT_OBJ => Kind::TraitObj,
         FIXED_ARRAY => Kind::FixedArray(reader.type_id()?, reader.u32()?),
         CLASS => Kind::Class(read_ids(reader)?),
         BOX => Kind::Box(reader.type_id()?),
@@ -154,7 +157,7 @@ fn members(kind: &Kind) -> Vec<TypeId> {
         Kind::Struct(types) | Kind::Class(types) | Kind::Closure(types) | Kind::Handle(_, types) => types.clone(),
         Kind::Enum(variants) => variants.iter().flatten().copied().collect(),
         Kind::Optional(ty) | Kind::Box(ty) | Kind::Array(ty) | Kind::List(ty) | Kind::FixedArray(ty, _) => vec![*ty],
-        Kind::Unit | Kind::Scalar(_) | Kind::Pair | Kind::String | Kind::Reserved => Vec::new(),
+        Kind::Unit | Kind::Scalar(_) | Kind::Pair | Kind::TraitObj | Kind::String | Kind::Reserved => Vec::new(),
     }
 }
 

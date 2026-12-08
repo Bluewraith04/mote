@@ -1,4 +1,4 @@
-// Option, Result and Error.
+// Option, Result and StdError.
 import { assert, assert_eq } from std.test
 import context from std.error
 
@@ -7,8 +7,8 @@ fn half(n: Int) -> Int? {
     return Some(n / 2)
 }
 
-fn check(n: Int) -> Result<Int, Error> {
-    if n < 0 { return Err(Error.new(InvalidData, "negative")) }
+fn check(n: Int) -> Result<Int, StdError> {
+    if n < 0 { return Err(StdError.new(InvalidData, "negative")) }
     return Ok(n)
 }
 
@@ -86,7 +86,7 @@ test "or and or_else take the other on Err" {
 
 test "a question mark returns the Err" {
     let h = spawn {
-        let attempt = || -> Result<Int, Error> {
+        let attempt = || -> Result<Int, StdError> {
             let n = check(-1)?
             return Ok(n + 100)
         }
@@ -95,17 +95,17 @@ test "a question mark returns the Err" {
     assert(h.await().unwrap(), "the error came back")
 }
 
-test "an Error has a kind and a message" {
-    let e = Error.new(NotFound, "gone")
+test "an StdError has a kind and a message" {
+    let e = StdError.new(NotFound, "gone")
     assert_eq(e.message, "gone")
     assert(e.kind == NotFound, "kind")
-    assert_eq(Error.other("x").message, "x")
-    assert(Error.other("x").kind == Other, "other kind")
+    assert_eq(StdError.other("x").message, "x")
+    assert(StdError.other("x").kind == Other, "other kind")
     assert_eq(e.to_string(), "gone")
 }
 
 test "context puts a prefix on the message" {
-    let e = Error.new(TimedOut, "slow").context("fetch")
+    let e = StdError.new(TimedOut, "slow").context("fetch")
     assert_eq(e.message, "fetch: slow")
     assert(e.kind == TimedOut, "the kind stays")
     match context(check(-1), "load") {
@@ -113,4 +113,22 @@ test "context puts a prefix on the message" {
         Err(failure) => assert_eq(failure.message, "load: negative")
     }
     assert_eq(context(check(5), "load").unwrap(), 5)
+}
+
+test "ok and err turn a Result into an optional" {
+    assert_eq(check(3).ok()!, 3)
+    assert(check(-1).ok() == null, "no value")
+    assert(check(3).err() == null, "no error")
+    assert_eq(check(-1).err()!.message, "negative")
+}
+
+test "expect returns the value and map_err changes the error" {
+    assert_eq(check(4).expect("four"), 4)
+    assert_eq(half(8).expect("even"), 4)
+    let changed = check(-2).map_err(|e: StdError| e.message.len())
+    match changed {
+        Ok(_) => assert(false, "was Ok")
+        Err(length) => assert_eq(length, 8)
+    }
+    assert_eq(check(2).map_err(|e: StdError| e.message.len()).unwrap(), 2)
 }

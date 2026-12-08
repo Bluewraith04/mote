@@ -58,6 +58,7 @@ impl fmt::Display for Stats {
 }
 
 /// Blocks by state.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Census {
     pub free: usize,

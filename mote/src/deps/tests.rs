@@ -10,13 +10,6 @@ fn run(line: &str, dir: &Path, home: &Path) -> Outcome {
     execute_at(&words, dir, home)
 }
 
-/// A library `gadget` with one function, packed into `target/gadget-0.1.0.zip` of its directory.
-fn packed_gadget(scratch: &Scratch, home: &Path) -> PathBuf {
-    let dir = scratch.package("gadget", "gadget", &[], &[("lib.mote", "pub fn hello() -> String {\n    return \"hello from gadget\"\n}\n")]);
-    assert_eq!(run("package", &dir, home).code, OK);
-    dir.join("target/gadget-0.1.0.zip")
-}
-
 /// An app that prints what `gadget` says.
 fn app(scratch: &Scratch) -> PathBuf {
     scratch.package("app", "app", &[], &[("main.mote", "import hello from gadget\n\nfn main() {\n    println(hello())\n}\n")])
@@ -48,46 +41,48 @@ fn cli_package_of_a_directory_without_a_manifest_is_an_error() {
 }
 
 #[test]
-fn cli_add_copies_a_zip_into_deps_writes_the_entry_and_the_app_runs_it() {
+fn cli_package_names_the_platform_when_the_package_holds_natives_for_it() {
+    let scratch = Scratch::new();
+    let dir = scratch.package("gadget", "gadget", &[], &[("lib.mote", "a")]);
+    scratch.write(&format!("gadget/lib/{}/libgadget.a", mote_packages::host_triple()), "a");
+    assert_eq!(run("package", &dir, &scratch.path("home")).code, OK);
+    assert!(dir.join(format!("target/gadget-0.1.0-{}.zip", mote_packages::host_triple())).is_file());
+}
+
+/// `gadget` at `version`, saying `says`, packed and put in the package cache of `home`.
+fn cached_gadget(scratch: &Scratch, home: &Path, version: &str, says: &str, deps: &str) -> Outcome {
+    let dir = scratch.package(&format!("gadget-{version}"), "gadget", &[], &[("lib.mote", &format!("pub fn hello() -> String {{\n    return \"{says}\"\n}}\n"))]);
+    fs::write(dir.join("mote.toml"), format!("[package]\nname = \"gadget\"\nversion = \"{version}\"\n[dependencies]\n{deps}")).unwrap();
+    assert_eq!(run("package", &dir, home).code, OK);
+    run(&format!("pkg add {}", dir.join(format!("target/gadget-{version}.zip")).display()), &scratch.dir, home)
+}
+
+#[test]
+fn cli_pkg_add_then_add_writes_a_caret_entry_and_the_lock_and_the_app_runs_it() {
     let scratch = Scratch::new();
     let home = scratch.path("home");
-    let zip = packed_gadget(&scratch, &home);
+    assert_eq!(cached_gadget(&scratch, &home, "0.1.0", "hello from gadget", ""), Outcome::ok("gadget 0.1.0 added to the package cache\n"));
     let app = app(&scratch);
-    let outcome = run(&format!("add {}", zip.display()), &app, &home);
-    assert_eq!(outcome, Outcome::ok("added gadget 0.1.0 (deps/gadget-0.1.0.zip)\n"));
-    assert!(app.join("deps/gadget-0.1.0.zip").is_file());
-    assert!(manifest_of(&app).ends_with("[dependencies]\ngadget = { zip = \"deps/gadget-0.1.0.zip\" }\n"), "{}", manifest_of(&app));
+    assert_eq!(run("add gadget", &app, &home), Outcome::ok("added gadget ^0.1.0 (0.1.0 from the package cache)\n"));
+    assert!(manifest_of(&app).ends_with("[dependencies]\ngadget = \"^0.1.0\"\n"), "{}", manifest_of(&app));
+    let lock = fs::read_to_string(app.join("mote.lock")).unwrap();
+    assert!(lock.contains("gadget = { version = \"0.1.0\", sha256 = \""), "{lock}");
     assert_eq!(run("run", &app, &home), Outcome::ok("hello from gadget\n"));
 }
 
 #[test]
-fn cli_add_a_zip_already_in_the_project_is_not_copied() {
+fn cli_add_with_a_version_takes_the_newest_it_accepts_and_replaces_the_entry() {
     let scratch = Scratch::new();
     let home = scratch.path("home");
-    let zip = packed_gadget(&scratch, &home);
+    cached_gadget(&scratch, &home, "0.1.0", "old gadget", "");
+    cached_gadget(&scratch, &home, "0.2.0", "new gadget", "");
     let app = app(&scratch);
-    fs::create_dir_all(app.join("vendor")).unwrap();
-    fs::copy(&zip, app.join("vendor/gadget.zip")).unwrap();
-    assert_eq!(run("add vendor/gadget.zip", &app, &home), Outcome::ok("added gadget 0.1.0 (vendor/gadget.zip)\n"));
-    assert!(!app.join("deps").exists());
-    assert!(manifest_of(&app).contains("gadget = { zip = \"vendor/gadget.zip\" }"));
-}
-
-#[test]
-fn cli_add_replaces_the_entry_of_the_same_name() {
-    let scratch = Scratch::new();
-    let home = scratch.path("home");
-    let zip = packed_gadget(&scratch, &home);
-    let app = app(&scratch);
-    run(&format!("add {}", zip.display()), &app, &home);
-    let newer = scratch.package("newer", "gadget", &[], &[("lib.mote", "pub fn hello() -> String {\n    return \"newer gadget\"\n}\n")]);
-    fs::write(newer.join("mote.toml"), "[package]\nname = \"gadget\"\nversion = \"0.2.0\"\n").unwrap();
-    assert_eq!(run("package", &newer, &home).code, OK);
-    let outcome = run(&format!("add {}", newer.join("target/gadget-0.2.0.zip").display()), &app, &home);
-    assert_eq!(outcome, Outcome::ok("added gadget 0.2.0 (deps/gadget-0.2.0.zip)\n"));
+    assert_eq!(run("add gadget@0.1", &app, &home), Outcome::ok("added gadget ^0.1 (0.1.0 from the package cache)\n"));
+    assert_eq!(run("run", &app, &home), Outcome::ok("old gadget\n"));
+    assert_eq!(run("add gadget", &app, &home), Outcome::ok("added gadget ^0.2.0 (0.2.0 from the package cache)\n"));
     assert_eq!(manifest_of(&app).matches("gadget = ").count(), 1);
-    assert!(manifest_of(&app).contains("gadget = { zip = \"deps/gadget-0.2.0.zip\" }"));
-    assert_eq!(run("run", &app, &home), Outcome::ok("newer gadget\n"));
+    assert_eq!(run("run", &app, &home), Outcome::ok("new gadget\n"));
+    assert_eq!(run("add gadget@3", &app, &home).stderr, "error: no version of `gadget` matching ^3 in the package cache; add one with `mote pkg add <file>`\n");
 }
 
 #[test]
@@ -98,6 +93,7 @@ fn cli_add_a_directory_writes_a_path_entry_relative_to_the_project() {
     let app = app(&scratch);
     assert_eq!(run("add ../gadget", &app, &home), Outcome::ok("added gadget 0.1.0 (../gadget)\n"));
     assert!(manifest_of(&app).contains("gadget = { path = \"../gadget\" }"));
+    assert!(!app.join("mote.lock").exists());
     assert_eq!(run("run", &app, &home), Outcome::ok("from a directory\n"));
 }
 
@@ -105,29 +101,26 @@ fn cli_add_a_directory_writes_a_path_entry_relative_to_the_project() {
 fn cli_add_keeps_the_rest_of_the_manifest_and_adds_after_the_last_entry() {
     let scratch = Scratch::new();
     let home = scratch.path("home");
-    let zip = packed_gadget(&scratch, &home);
+    cached_gadget(&scratch, &home, "0.1.0", "hi", "");
     let app = app(&scratch);
     scratch.package("wire", "wire", &[], &[("lib.mote", "")]);
     fs::write(app.join("mote.toml"), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nwire = { path = \"../wire\" }\n\n").unwrap();
-    run(&format!("add {}", zip.display()), &app, &home);
-    assert_eq!(manifest_of(&app), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nwire = { path = \"../wire\" }\ngadget = { zip = \"deps/gadget-0.1.0.zip\" }\n\n");
+    run("add gadget", &app, &home);
+    assert_eq!(manifest_of(&app), "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nwire = { path = \"../wire\" }\ngadget = \"^0.1.0\"\n\n");
     let bare = scratch.package("bare", "bare", &[], &[("main.mote", "")]);
     fs::write(bare.join("mote.toml"), "[package]\nname = \"bare\"\nversion = \"0.1.0\"\n").unwrap();
-    run(&format!("add {}", zip.display()), &bare, &home);
-    assert_eq!(manifest_of(&bare), "[package]\nname = \"bare\"\nversion = \"0.1.0\"\n\n[dependencies]\ngadget = { zip = \"deps/gadget-0.1.0.zip\" }\n");
+    run("add gadget", &bare, &home);
+    assert_eq!(manifest_of(&bare), "[package]\nname = \"bare\"\nversion = \"0.1.0\"\n\n[dependencies]\ngadget = \"^0.1.0\"\n");
 }
 
 #[test]
-fn cli_add_names_the_dependencies_of_the_package_that_the_project_lacks() {
+fn cli_pkg_add_and_add_name_the_dependencies_the_cache_lacks() {
     let scratch = Scratch::new();
     let home = scratch.path("home");
-    scratch.package("wire", "wire", &[], &[("lib.mote", "")]);
-    let gadget = scratch.package("gadget", "gadget", &[("wire", "../wire")], &[("lib.mote", "")]);
-    run("package", &gadget, &home);
-    let app = app(&scratch);
-    let outcome = run(&format!("add {}", gadget.join("target/gadget-0.1.0.zip").display()), &app, &home);
-    assert_eq!(outcome, Outcome::ok("added gadget 0.1.0 (deps/gadget-0.1.0.zip)\ngadget needs wire; add it\n"));
-    assert_eq!(run("add ../wire", &app, &home), Outcome::ok("added wire 0.1.0 (../wire)\n"));
+    let said = cached_gadget(&scratch, &home, "0.1.0", "hi", "wire = \"0.3\"\n");
+    assert_eq!(said, Outcome::ok("gadget 0.1.0 added to the package cache\ngadget needs wire ^0.3, which is not in the package cache; add it with `mote pkg add <file>`\n"));
+    let added = run("add gadget", &app(&scratch), &home);
+    assert!(added.stdout.ends_with("gadget needs wire ^0.3, which is not in the package cache; add it with `mote pkg add <file>`\n"), "{}", added.stdout);
 }
 
 #[test]
@@ -137,10 +130,10 @@ fn cli_add_refuses_what_is_not_a_package() {
     let app = app(&scratch);
     scratch.write("notes.txt", "x");
     let not_either = run("add ../notes.txt", &app, &home);
-    assert_eq!((not_either.code, not_either.stderr.ends_with("notes.txt is not a zip file or a package directory\n")), (FAILED, true), "{}", not_either.stderr);
-    scratch.write("bad.zip", "not a zip");
-    let bad = run("add ../bad.zip", &app, &home);
-    assert!(bad.stderr.contains("bad.zip: not a zip file"), "{}", bad.stderr);
+    assert_eq!(not_either.code, FAILED);
+    assert!(not_either.stderr.ends_with("is not a package directory, and `../notes.txt` is not a package name\n"), "{}", not_either.stderr);
+    assert_eq!(run("add ../gadget-0.1.0.zip", &app, &home).stderr, "error: ../gadget-0.1.0.zip is an archive: put it in the package cache with `mote pkg add ../gadget-0.1.0.zip`, then `mote add <name>`\n");
+    assert_eq!(run("add gadget", &app, &home).stderr, "error: no version of `gadget` in the package cache; add one with `mote pkg add <file>`\n");
     assert_eq!(run("add .", &app, &home).stderr, "error: `app` is this package\n");
     let std_named = scratch.package("std_like", "std", &[], &[]);
     assert!(run(&format!("add {}", std_named.display()), &app, &home).stderr.contains("`std` is not a package name"));
@@ -148,18 +141,33 @@ fn cli_add_refuses_what_is_not_a_package() {
 }
 
 #[test]
-fn cli_remove_deletes_the_entry_and_leaves_the_zip() {
+fn cli_remove_deletes_the_entry_and_its_lock_line() {
     let scratch = Scratch::new();
     let home = scratch.path("home");
-    let zip = packed_gadget(&scratch, &home);
+    cached_gadget(&scratch, &home, "0.1.0", "hi", "");
     let app = app(&scratch);
-    run(&format!("add {}", zip.display()), &app, &home);
-    assert_eq!(run("remove gadget", &app, &home), Outcome::ok("removed gadget; deps/gadget-0.1.0.zip is still there\n"));
-    assert!(app.join("deps/gadget-0.1.0.zip").is_file());
-    assert!(!manifest_of(&app).contains("gadget"));
-    assert_eq!(run("remove gadget", &app, &home).stderr, "error: `gadget` is not a dependency\n");
-    run("add ../gadget", &app, &home);
+    run("add gadget", &app, &home);
     assert_eq!(run("remove gadget", &app, &home), Outcome::ok("removed gadget\n"));
+    assert!(!manifest_of(&app).contains("gadget"));
+    assert!(!app.join("mote.lock").exists());
+    assert_eq!(run("remove gadget", &app, &home).stderr, "error: `gadget` is not a dependency\n");
+}
+
+#[test]
+fn cli_pkg_lists_renames_and_removes_cached_packages() {
+    let scratch = Scratch::new();
+    let home = scratch.path("home");
+    cached_gadget(&scratch, &home, "0.1.0", "hi", "");
+    let file = scratch.path("gadget-0.1.0/target/gadget-0.1.0.zip");
+    assert_eq!(run(&format!("pkg add {}", file.display()), &scratch.dir, &home), Outcome::ok("gadget 0.1.0 is already in the package cache\n"));
+    assert_eq!(run(&format!("pkg add --name widget {}", file.display()), &scratch.dir, &home), Outcome::ok("widget 0.1.0 added to the package cache\n"));
+    assert_eq!(run(&format!("pkg add --name json {}", file.display()), &scratch.dir, &home).stderr, "error: `json` is the name of a standard library; pick another with `--name`\n");
+    assert_eq!(run("pkg list", &scratch.dir, &home), Outcome::ok("gadget 0.1.0\nwidget 0.1.0\n"));
+    assert_eq!(run("pkg remove widget@0.1.0", &scratch.dir, &home), Outcome::ok("removed widget 0.1.0 from the package cache\n"));
+    assert_eq!(run("pkg remove widget", &scratch.dir, &home).stderr, "error: `widget` is not in the package cache\n");
+    assert_eq!(run("pkg list", &scratch.dir, &home), Outcome::ok("gadget 0.1.0\n"));
+    assert_eq!(run("pkg show", &scratch.dir, &home).stderr, "error: `mote pkg` has no action `show`: use add, list, or remove\n");
+    assert_eq!(run("pkg list --name x", &scratch.dir, &home).stderr, "error: `--name` goes with `mote pkg add`\n");
 }
 
 #[test]

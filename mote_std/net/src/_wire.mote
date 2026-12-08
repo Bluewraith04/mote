@@ -7,14 +7,14 @@ pub enum Wire {
     Plain(TcpStream)
     Secure(TlsStream)
 
-    pub fn read_into(self, buffer: [UInt8]) -> Result<Int, Error> {
+    pub fn read_into(self, buffer: [UInt8]) -> Result<Int, StdError> {
         return match self {
             Plain(stream) => stream.read_into(buffer)
             Secure(stream) => stream.read_into(buffer)
         }
     }
 
-    pub fn write(self, bytes: [UInt8]) -> Result<Null, Error> {
+    pub fn write(self, bytes: [UInt8]) -> Result<Null, StdError> {
         return match self {
             Plain(stream) => stream.write(bytes)
             Secure(stream) => stream.write(bytes)
@@ -59,7 +59,7 @@ pub class Reader {
     pub fn new(wire: Wire) -> Reader { return Reader { wire: wire, chunk: [0; 16384], start: 0, finish: 0 } }
 
     // Makes bytes ready; false at the end of the stream.
-    fn fill(var self) -> Result<Bool, Error> {
+    fn fill(var self) -> Result<Bool, StdError> {
         if self.start < self.finish { return Ok(true) }
         let got = self.wire.read_into(self.chunk)?
         self.start = 0
@@ -68,7 +68,7 @@ pub class Reader {
     }
 
     /// A line without its line break, or null at the end of the stream before any byte; a line over `limit` bytes is an `Unsupported` error.
-    pub fn line(var self, limit: Int) -> Result<String?, Error> {
+    pub fn line(var self, limit: Int) -> Result<String?, StdError> {
         var bytes: List<UInt8> = []
         while true {
             if !self.fill()? {
@@ -79,20 +79,20 @@ pub class Reader {
             self.start += 1
             if byte == 10 { break }
             bytes.push(byte)
-            if bytes.len() > limit { return Err(Error.new(TOO_LARGE, "line too long")) }
+            if bytes.len() > limit { return Err(StdError.new(TOO_LARGE, "line too long")) }
         }
         if bytes.len() > 0 && bytes.get(bytes.len() - 1) == 13 { bytes.pop() }
         let text = String.from_bytes(bytes.to_array())
-        if text == null { return Err(Error.new(ErrorKind.InvalidData, "line is not text")) }
+        if text == null { return Err(StdError.new(ErrorKind.InvalidData, "line is not text")) }
         return Ok(text)
     }
 
     /// Exactly `count` bytes; the stream ending first is an error.
-    pub fn take(var self, count: Int) -> Result<[UInt8], Error> {
+    pub fn take(var self, count: Int) -> Result<[UInt8], StdError> {
         var out: [UInt8] = [0; count]
         var at = 0
         while at < count {
-            if !self.fill()? { return Err(Error.new(ErrorKind.InvalidData, "the stream ended inside a message")) }
+            if !self.fill()? { return Err(StdError.new(ErrorKind.InvalidData, "the stream ended inside a message")) }
             var n = self.finish - self.start
             if n > count - at { n = count - at }
             for k in 0..n {
@@ -105,14 +105,14 @@ pub class Reader {
     }
 
     /// Every byte to the end of the stream, up to `limit`.
-    pub fn rest(var self, limit: Int) -> Result<[UInt8], Error> {
+    pub fn rest(var self, limit: Int) -> Result<[UInt8], StdError> {
         var out: List<UInt8> = []
         while self.fill()? {
             for k in self.start..self.finish {
                 out.push(self.chunk[k])
             }
             self.start = self.finish
-            if out.len() > limit { return Err(Error.new(TOO_LARGE, "body too large")) }
+            if out.len() > limit { return Err(StdError.new(TOO_LARGE, "body too large")) }
         }
         return Ok(out.to_array())
     }

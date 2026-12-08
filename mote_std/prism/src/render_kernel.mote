@@ -1,0 +1,329 @@
+// Auto-layout RenderKernel, fluent RenderBindBuilder, RenderJob, and mipmap generation.
+
+import std.traits.Closeable
+import { last_error } from ._errors
+import { RenderPipelineConfigC } from ._wire
+import { prism_render_pipeline_bind_layout, prism_render_pipeline_create_v2 } from ._lib
+import { BIND_RES_BUFFER, BIND_RES_SAMPLER, BIND_RES_TEXTURE, BindGroup, BindGroupLayout, ResourceBinding } from .bind
+import { GpuBuffer } from .buffer
+import { Device } from .device
+import { RenderPass } from .encoder
+import { ShaderModule } from .pipeline
+import { FORMAT_RGBA8, RenderPipeline, Sampler, Texture } from .render
+import { RenderSpec } from .render_spec
+
+/// Compiled render pipeline with optional auto-derived bind group layouts.
+pub class RenderKernel: (Closeable) {
+    dev: Device
+    vs: ShaderModule
+    fs: ShaderModule
+    pipe: RenderPipeline
+    explicit_layout: Int
+    closed: AtomicBool
+
+    pub fn pipeline(self) -> RenderPipeline { return self.pipe }
+
+    /// Starts building a bind group for group `group_index` (auto-derived from WGSL if no explicit layout was set).
+    pub fn bind(self, group_index: Int = 0) -> Result<RenderBindBuilder, StdError> {
+        if self.closed.load() { return Err(StdError.other("RenderKernel is closed")) }
+        var lh = self.explicit_layout
+        if lh == 0 || group_index != 0 {
+            lh = prism_render_pipeline_bind_layout(self.pipe.raw(), group_index)
+            if lh == 0 { return Err(last_error("prism_render_pipeline_bind_layout failed")) }
+            self.dev.track_external(3, lh)
+        }
+        let layout = BindGroupLayout.from_raw(lh)
+        let empty: List<ResourceBinding> = List.new()
+        return Ok(RenderBindBuilder {
+            kernel: self,
+            layout: layout,
+            group_index: group_index,
+            entries: Mutex(empty),
+        })
+    }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            let _ = self.pipe.close()
+            if self.fs.raw() != self.vs.raw() {
+                let _ = self.fs.close()
+            }
+            let _ = self.vs.close()
+        }
+        return Ok(null)
+    }
+}
+
+/// Fluent builder for binding buffers, textures, and samplers to a `RenderKernel`.
+pub class RenderBindBuilder {
+    kernel: RenderKernel
+    layout: BindGroupLayout
+    group_index: Int
+    entries: Mutex<List<ResourceBinding>>
+
+    pub fn add<T>(self, slot: Int, buf: GpuBuffer<T>) -> RenderBindBuilder {
+        self.entries.lock(|var xs| {
+            xs.push(ResourceBinding {
+                binding: slot,
+                kind: BIND_RES_BUFFER,
+                handle: buf.raw(),
+                offset: 0,
+                size: buf.size_bytes(),
+            })
+        })
+        return self
+    }
+
+    pub fn add_slice<T>(self, slot: Int, buf: GpuBuffer<T>, offset_elems: Int, count_elems: Int) -> RenderBindBuilder {
+        let elem_sz = @size_of(T)
+        self.entries.lock(|var xs| {
+            xs.push(ResourceBinding {
+                binding: slot,
+                kind: BIND_RES_BUFFER,
+                handle: buf.raw(),
+                offset: offset_elems * elem_sz,
+                size: count_elems * elem_sz,
+            })
+        })
+        return self
+    }
+
+    pub fn texture(self, slot: Int, tex: Texture) -> RenderBindBuilder {
+        self.entries.lock(|var xs| {
+            xs.push(ResourceBinding {
+                binding: slot,
+                kind: BIND_RES_TEXTURE,
+                handle: tex.raw(),
+                offset: 0,
+                size: 0,
+            })
+        })
+        return self
+    }
+
+    pub fn sampler(self, slot: Int, smp: Sampler) -> RenderBindBuilder {
+        self.entries.lock(|var xs| {
+            xs.push(ResourceBinding {
+                binding: slot,
+                kind: BIND_RES_SAMPLER,
+                handle: smp.raw(),
+                offset: 0,
+                size: 0,
+            })
+        })
+        return self
+    }
+
+    pub fn build_group(self) -> Result<BindGroup, StdError> {
+        let n = self.entries.lock(|xs| xs.len())
+        var list = List<ResourceBinding>.with_capacity(n)
+        var i = 0
+        while i < n {
+            let idx = i
+            let item = self.entries.lock(|xs| xs[idx])
+            list.push(item)
+            i += 1
+        }
+        return self.kernel.dev.bind_group_ex(self.layout, list)
+    }
+
+    pub fn build(self) -> Result<RenderJob, StdError> {
+        let group = self.build_group()?
+        return Ok(RenderJob {
+            kernel: self.kernel,
+            group: group,
+            group_index: self.group_index,
+            closed: AtomicBool.new(false),
+        })
+    }
+}
+
+/// Bound render pipeline + bind group ready for `RenderPass.use_job`.
+pub class RenderJob: (Closeable) {
+    kernel: RenderKernel
+    group: BindGroup
+    group_index: Int
+    closed: AtomicBool
+
+    pub fn pipeline(self) -> RenderPipeline { return self.kernel.pipe }
+    pub fn bind_group(self) -> BindGroup { return self.group }
+    pub fn group_idx(self) -> Int { return self.group_index }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            let _ = self.group.close()
+        }
+        return Ok(null)
+    }
+}
+
+extend Device {
+    /// Compiles a `RenderSpec` into a `RenderKernel` with automatic bind group layout reflection.
+    pub fn render(self, spec: RenderSpec) -> Result<RenderKernel, StdError> {
+        if let Some(err) = spec.vert_error {
+            return Err(StdError.other(err))
+        }
+        let vs = self.shader_wgsl(spec.vertex_wgsl)?
+        let fs = match spec.fragment_wgsl {
+            Some(fw) => self.shader_wgsl(fw)?
+            None => vs
+        }
+        let fs_handle = if spec.fragment_wgsl != null || spec.fragment_entry.len() > 0 { fs.raw() } else { 0 }
+        var cfg = RenderPipelineConfigC {
+            layout: spec.layout_handle,
+            vs: vs.raw(),
+            fs: fs_handle,
+            format: if spec.target_formats.len() > 0 { spec.target_formats[0] } else { FORMAT_RGBA8 },
+            stride: 0,
+            topology: spec.topology_val,
+            blend: spec.blend_val,
+            cull: spec.cull_val,
+            depth_format: spec.depth_format,
+            depth_write: if spec.depth_write { 1 } else { 0 },
+            depth_compare: spec.depth_compare,
+        }
+        let n_tf = spec.target_formats.len()
+        var tf_arr: [Int] = [0; n_tf]
+        var ti = 0
+        while ti < n_tf {
+            tf_arr[ti] = spec.target_formats[ti]
+            ti += 1
+        }
+        let n_slots = spec.slot_strides.len()
+        var ss_arr: [Int] = [0; n_slots]
+        var st_arr: [Int] = [0; n_slots]
+        var sc_arr: [Int] = [0; n_slots]
+        var si = 0
+        while si < n_slots {
+            ss_arr[si] = spec.slot_strides[si]
+            st_arr[si] = spec.slot_steps[si]
+            sc_arr[si] = spec.slot_attr_counts[si]
+            si += 1
+        }
+        let n_attrs = spec.locations.len()
+        var loc_arr: [Int] = [0; n_attrs]
+        var fmt_arr: [Int] = [0; n_attrs]
+        var off_arr: [Int] = [0; n_attrs]
+        var ai = 0
+        while ai < n_attrs {
+            loc_arr[ai] = spec.locations[ai]
+            fmt_arr[ai] = spec.formats[ai]
+            off_arr[ai] = spec.offsets[ai]
+            ai += 1
+        }
+        let ph = prism_render_pipeline_create_v2(
+            self.raw(),
+            cfg,
+            spec.sample_count,
+            spec.vertex_entry.bytes(),
+            spec.fragment_entry.bytes(),
+            tf_arr,
+            ss_arr,
+            st_arr,
+            sc_arr,
+            loc_arr,
+            fmt_arr,
+            off_arr,
+        )
+        if ph == 0 { return Err(last_error("prism_render_pipeline_create_v2 failed")) }
+        self.track_external(8, ph)
+        let pipe = RenderPipeline.from_raw(ph)
+        return Ok(RenderKernel {
+            dev: self,
+            vs: vs,
+            fs: fs,
+            pipe: pipe,
+            explicit_layout: spec.layout_handle,
+            closed: AtomicBool.new(false),
+        })
+    }
+
+    /// Generates mipmaps for `tex` (level 0 -> 1 .. `mip_levels - 1`) via blit passes.
+    pub fn generate_mipmaps(self, tex: Texture, mip_levels: Int) -> Result<Null, StdError> {
+        if mip_levels <= 1 { return Ok(null) }
+        let blit_wgsl = "@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_smp: sampler;
+struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var pos = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
+    var out: VsOut;
+    out.pos = vec4<f32>(pos[vid], 0.0, 1.0);
+    out.uv = vec2<f32>((pos[vid].x + 1.0) * 0.5, (1.0 - pos[vid].y) * 0.5);
+    return out;
+}
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(src_tex, src_smp, in.uv);
+}"
+        let kernel = self.render(RenderSpec.new(blit_wgsl))?
+        let smp_res = self.sampler_linear()
+        if smp_res.is_err() {
+            let _ = kernel.close()
+            return Err(smp_res.err()!)
+        }
+        let smp = smp_res!
+        var m = 1
+        while m < mip_levels {
+            let src_res = tex.view(m - 1, 1)
+            if src_res.is_err() {
+                let _ = smp.close()
+                let _ = kernel.close()
+                return Err(src_res.err()!)
+            }
+            let src_view = src_res!
+            let dst_res = tex.view(m, 1)
+            if dst_res.is_err() {
+                let _ = src_view.close()
+                let _ = smp.close()
+                let _ = kernel.close()
+                return Err(dst_res.err()!)
+            }
+            let dst_view = dst_res!
+            let bind_res = kernel.bind()
+            if bind_res.is_err() {
+                let _ = dst_view.close()
+                let _ = src_view.close()
+                let _ = smp.close()
+                let _ = kernel.close()
+                return Err(bind_res.err()!)
+            }
+            let job_res = bind_res!.texture(0, src_view).sampler(1, smp).build()
+            if job_res.is_err() {
+                let _ = dst_view.close()
+                let _ = src_view.close()
+                let _ = smp.close()
+                let _ = kernel.close()
+                return Err(job_res.err()!)
+            }
+            let job = job_res!
+            let res = dst_view.draw(null, |var pass| {
+                pass.use_job(job)?
+                return pass.draw(3)
+            })
+            let _ = job.close()
+            let _ = src_view.close()
+            let _ = dst_view.close()
+            if res.is_err() {
+                let _ = smp.close()
+                let _ = kernel.close()
+                return res
+            }
+            m += 1
+        }
+        let _ = smp.close()
+        let _ = kernel.close()
+        return Ok(null)
+    }
+}
+
+extend RenderPass {
+    pub fn use_job(self, job: RenderJob) -> Result<Null, StdError> {
+        self.set_pipeline(job.pipeline())?
+        return self.set_bind_group(job.group_idx(), job.bind_group())
+    }
+
+    pub fn use_kernel(self, kernel: RenderKernel) -> Result<Null, StdError> {
+        return self.set_pipeline(kernel.pipeline())
+    }
+}

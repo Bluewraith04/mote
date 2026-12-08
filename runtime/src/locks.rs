@@ -1,15 +1,16 @@
 //! Mutexes and onces on the scheduler: the handles are heap objects; the queues of waiting tasks are kept here.
 
 use std::collections::VecDeque;
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 
 use mote_abi::{HandleKind, Kind, TaskContext, TypeId, ONCE_DONE, ONCE_RUNNING, TASK_CANCELLED};
 use mote_heap::Object;
-use mote_scheduler::{self as scheduler, TaskHandle, Wake};
+use mote_scheduler::Wake;
 
 use crate::channels::Failure;
 use crate::collect::Top;
 use crate::state::Runtime;
+use crate::waiter::{ThreadPark, Waiter};
 
 /// The words of a `Mutex` handle.
 const OWNER: u32 = 8;
@@ -20,16 +21,13 @@ const STATE: u32 = 8;
 const RUNNER: u32 = 16;
 const ONCE_WAITERS: u32 = 24;
 
-/// What holds a mutex or runs a once: 0 for nothing, 1 for the program's first task, and 2 more than the name (place and generation) of any other.
-const FIRST: u64 = 1;
-
-/// The tasks that wait on one mutex or once.
+/// The tasks and OS threads that wait on one mutex or once.
 #[derive(Default)]
 struct Waiting {
-    /// The tasks that wait for a mutex, oldest first; the first one takes it next.
+    /// The mutators that wait for a mutex, oldest first; the first one takes it next.
     queue: VecDeque<u64>,
-    /// Every task that sleeps until something changes.
-    parked: Vec<TaskHandle>,
+    /// Every mutator that sleeps until something changes.
+    parked: Vec<Waiter>,
 }
 
 /// The waits on every mutex and once.
@@ -57,8 +55,8 @@ impl Locks {
         }
     }
 
-    /// Every task that sleeps on a mutex or a once, which a task that stopped may have been holding up.
-    pub(crate) fn sleepers(&mut self) -> Vec<TaskHandle> {
+    /// Every mutator that sleeps on a mutex or a once, which a mutator that stopped may have been holding up.
+    pub(crate) fn sleepers(&mut self) -> Vec<Waiter> {
         self.lists.iter_mut().flat_map(|waiting| std::mem::take(&mut waiting.parked)).collect()
     }
 }
@@ -68,14 +66,14 @@ impl Runtime {
         self.locks.lock().expect("the locks")
     }
 
-    /// What the calling task is called in a `Mutex` owner word and a `Once` runner word.
+    /// What the calling mutator is called in a `Mutex` owner word and a `Once` runner word.
     fn holder(&self, context: *mut TaskContext) -> u64 {
-        self.spawned(context).map_or(FIRST, |number| self.task_name(number) + 2)
+        self.mutator_id(context)
     }
 
-    /// Whether the task a word names has ended; the program's first task is still running.
+    /// Whether the mutator a word names has ended.
     fn holder_ended(&self, holder: u64) -> bool {
-        holder > FIRST && self.task_ended(holder - 2)
+        holder != 0 && !self.mutator_alive(holder)
     }
 
     /// The offset and size of the value a `Mutex` or a `Once` holds.
@@ -85,21 +83,21 @@ impl Runtime {
         (field.offset as usize, table.layout(field.ty).size as usize)
     }
 
-    /// Wakes the tasks that sleep on the list.
+    /// Wakes the mutators that sleep on the list.
     fn wake_list(&self, number: usize) {
         let woken = std::mem::take(&mut self.locks().lists[number].parked);
-        woken.iter().for_each(TaskHandle::unpark);
+        Waiter::wake_all(woken);
     }
 
-    /// Wakes every task that sleeps on a mutex or a once, as a task that ended may have held it.
+    /// Wakes every mutator that sleeps on a mutex or a once, as a mutator that ended may have held it.
     pub(crate) fn wake_locks(&self) {
         let woken = self.locks().sleepers();
-        woken.iter().for_each(TaskHandle::unpark);
+        Waiter::wake_all(woken);
     }
 
     /// Sleeps until something changes on the list; a cancelled task leaves its queue and ends.
-    fn sleep_on_lock(&self, context: &mut TaskContext, top: Top, number: usize, me: u64) {
-        if self.blocked(context, top, || scheduler::park_on("a lock")) == Wake::Cancelled {
+    fn sleep_on_lock(&self, context: &mut TaskContext, top: Top, park: Option<Arc<ThreadPark>>, number: usize, me: u64) {
+        if self.park_waiter(context, top, park, "a lock") == Wake::Cancelled {
             self.locks().lists[number].queue.retain(|&other| other != me);
             self.wake_list(number);
             self.end_task(context, TASK_CANCELLED, None);
@@ -130,10 +128,10 @@ impl Runtime {
         Ok(mutex)
     }
 
-    /// Locks the mutex for the calling task, waiting while another holds it, and copies its value to `dest`.
+    /// Locks the mutex for the calling mutator, waiting while another holds it, and copies its value to `dest`.
     pub fn mutex_take(&self, context: &mut TaskContext, top: Top, mutex: Object, dest: usize) -> Result<(), Failure> {
         let me = self.holder(context);
-        let queued = Self::waiter();
+        let queued = me;
         let number = mutex.word(MUTEX_WAITERS) as usize;
         loop {
             let mut locks = self.locks();
@@ -156,9 +154,10 @@ impl Runtime {
             if !waiting.queue.contains(&queued) {
                 waiting.queue.push_back(queued);
             }
-            waiting.parked.push(scheduler::current());
+            let (waiter, park, _) = self.prepare_wait(context);
+            waiting.parked.push(waiter);
             drop(locks);
-            self.sleep_on_lock(context, top, number, queued);
+            self.sleep_on_lock(context, top, park, number, queued);
         }
     }
 
@@ -202,9 +201,10 @@ impl Runtime {
                         return Err(Failure::Raised("Once is used inside its own initializer"));
                     }
                     if !self.holder_ended(runner) {
-                        locks.lists[number].parked.push(scheduler::current());
+                        let (waiter, park, _) = self.prepare_wait(context);
+                        locks.lists[number].parked.push(waiter);
                         drop(locks);
-                        self.sleep_on_lock(context, top, number, Self::waiter());
+                        self.sleep_on_lock(context, top, park, number, me);
                         continue;
                     }
                 }
@@ -249,6 +249,7 @@ mod tests {
     use mote_abi::{FaultTable, Scalar, TypeTable, TASK_DONE};
     use mote_heap::Config as HeapConfig;
 
+    use mote_scheduler as scheduler;
     use super::*;
 
     const TOP: Top = Top { fp: 0, pc: 0 };
@@ -275,10 +276,10 @@ mod tests {
         Runtime::new(ty.table.clone(), FaultTable::new(), HeapConfig::default())
     }
 
-    /// Runs `f` as the main task of a seeded scheduler, as a mutator of the runtime.
+    /// Runs `f` as the main task of a single-worker scheduler, as a mutator of the runtime.
     fn run<R: Send + 'static>(runtime: &Arc<Runtime>, f: impl FnOnce(&Runtime, &mut TaskContext) -> R + Send + 'static) -> R {
         let runtime = runtime.clone();
-        scheduler::Scheduler::new(scheduler::Config::seeded(1)).expect("a scheduler").run(move || {
+        scheduler::Scheduler::new(scheduler::Config { workers: 1, slice: std::time::Duration::ZERO, cold_after: None, ..scheduler::Config::new() }).expect("a scheduler").run(move || {
             let me = scheduler::current();
             let context = me.context();
             // SAFETY: the context is this task's own block.
@@ -319,7 +320,7 @@ mod tests {
             put(rt, context, mutex, 8).expect("held");
             (owner_before, first, owner_while, mutex.word(OWNER), take(rt, context, mutex))
         });
-        assert_eq!(got, (0, Ok(7), FIRST, 0, Ok(8)));
+        assert_eq!((got.0, got.1, got.2 != 0, got.3, got.4), (0, Ok(7), true, 0, Ok(8)));
     }
 
     #[test]

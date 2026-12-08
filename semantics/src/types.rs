@@ -117,6 +117,8 @@ pub struct FnTy {
     pub ret: TyId,
     /// A `Send` function type, callable inside `spawn`.
     pub send: bool,
+    /// A stateless `extern "C" fn` callback type.
+    pub extern_c: bool,
 }
 
 /// Universal compiler-known generic/handle types resolved without std `@lang`.
@@ -126,6 +128,7 @@ pub enum BuiltinTy {
     List,
     Stream,
     Task,
+    Thread,
     Sender,
     Receiver,
     Mutex,
@@ -133,14 +136,21 @@ pub enum BuiltinTy {
     AtomicInt,
     AtomicBool,
     PortEnd,
+    F32x4,
+    F64x2,
+    I32x4,
+    I64x2,
+    I16x8,
+    I8x16,
 }
 
 impl BuiltinTy {
-    pub const ALL: [BuiltinTy; 11] = [
+    pub const ALL: [BuiltinTy; 18] = [
         BuiltinTy::Pointer,
         BuiltinTy::List,
         BuiltinTy::Stream,
         BuiltinTy::Task,
+        BuiltinTy::Thread,
         BuiltinTy::Sender,
         BuiltinTy::Receiver,
         BuiltinTy::Mutex,
@@ -148,6 +158,12 @@ impl BuiltinTy {
         BuiltinTy::AtomicInt,
         BuiltinTy::AtomicBool,
         BuiltinTy::PortEnd,
+        BuiltinTy::F32x4,
+        BuiltinTy::F64x2,
+        BuiltinTy::I32x4,
+        BuiltinTy::I64x2,
+        BuiltinTy::I16x8,
+        BuiltinTy::I8x16,
     ];
 
     pub fn name(self) -> &'static str {
@@ -156,6 +172,7 @@ impl BuiltinTy {
             BuiltinTy::List => "List",
             BuiltinTy::Stream => "Stream",
             BuiltinTy::Task => "Task",
+            BuiltinTy::Thread => "Thread",
             BuiltinTy::Sender => "Sender",
             BuiltinTy::Receiver => "Receiver",
             BuiltinTy::Mutex => "Mutex",
@@ -163,6 +180,12 @@ impl BuiltinTy {
             BuiltinTy::AtomicInt => "AtomicInt",
             BuiltinTy::AtomicBool => "AtomicBool",
             BuiltinTy::PortEnd => "PortEnd",
+            BuiltinTy::F32x4 => "F32x4",
+            BuiltinTy::F64x2 => "F64x2",
+            BuiltinTy::I32x4 => "I32x4",
+            BuiltinTy::I64x2 => "I64x2",
+            BuiltinTy::I16x8 => "I16x8",
+            BuiltinTy::I8x16 => "I8x16",
         }
     }
 
@@ -176,11 +199,20 @@ impl BuiltinTy {
             | BuiltinTy::List
             | BuiltinTy::Stream
             | BuiltinTy::Task
+            | BuiltinTy::Thread
             | BuiltinTy::Sender
             | BuiltinTy::Receiver
             | BuiltinTy::Mutex
             | BuiltinTy::Once => 1,
-            BuiltinTy::AtomicInt | BuiltinTy::AtomicBool | BuiltinTy::PortEnd => 0,
+            BuiltinTy::AtomicInt
+            | BuiltinTy::AtomicBool
+            | BuiltinTy::PortEnd
+            | BuiltinTy::F32x4
+            | BuiltinTy::F64x2
+            | BuiltinTy::I32x4
+            | BuiltinTy::I64x2
+            | BuiltinTy::I16x8
+            | BuiltinTy::I8x16 => 0,
         }
     }
 
@@ -189,6 +221,7 @@ impl BuiltinTy {
         matches!(
             self,
             BuiltinTy::Task
+                | BuiltinTy::Thread
                 | BuiltinTy::Sender
                 | BuiltinTy::Receiver
                 | BuiltinTy::Mutex
@@ -306,6 +339,8 @@ pub enum TyKind {
     Union(Vec<TyId>),
     /// Universal type-safe dynamic container backed by the tagged Pair ABI.
     Any,
+    /// `dyn Trait` or `dyn (Trait + Send)`.
+    TraitObj { trait_def: DefId, args: Vec<GenericArg>, send: bool },
     Function(FnTy),
 }
 
@@ -412,7 +447,11 @@ impl Types {
     }
 
     pub fn function(&mut self, params: Vec<FnParam>, ret: TyId, send: bool) -> TyId {
-        self.intern(TyKind::Function(FnTy { params, ret, send }))
+        self.intern(TyKind::Function(FnTy { params, ret, send, extern_c: false }))
+    }
+
+    pub fn function_with_abi(&mut self, params: Vec<FnParam>, ret: TyId, send: bool, extern_c: bool) -> TyId {
+        self.intern(TyKind::Function(FnTy { params, ret, send, extern_c }))
     }
 
     pub fn param(&mut self, index: u32, name: Symbol) -> TyId {
@@ -438,6 +477,10 @@ impl Types {
             [only] => *only,
             _ => self.intern(TyKind::Union(flat)),
         }
+    }
+
+    pub fn trait_obj(&mut self, trait_def: DefId, args: Vec<GenericArg>, send: bool) -> TyId {
+        self.intern(TyKind::TraitObj { trait_def, args, send })
     }
 
     /// Replaces each `Param` by the argument at its index; a parameter past the arguments stays.
@@ -616,6 +659,16 @@ impl Types {
                     let members = self.map_all(&members, leaf, const_leaf, done);
                     self.union(&members)
                 }
+                TyKind::TraitObj { trait_def, args, send } => {
+                    let args = args
+                        .into_iter()
+                        .map(|arg| match arg {
+                            GenericArg::Type(t) => GenericArg::Type(self.map_with_const(t, leaf, const_leaf, done)),
+                            GenericArg::Const(c) => GenericArg::Const(const_leaf(&c)),
+                        })
+                        .collect();
+                    self.trait_obj(trait_def, args, send)
+                }
                 TyKind::Function(function) => {
                     let params = function
                         .params
@@ -623,7 +676,7 @@ impl Types {
                         .map(|param| FnParam { ty: self.map_with_const(param.ty, leaf, const_leaf, done), is_var: param.is_var })
                         .collect();
                     let ret = self.map_with_const(function.ret, leaf, const_leaf, done);
-                    self.function(params, ret, function.send)
+                    self.function_with_abi(params, ret, function.send, function.extern_c)
                 }
                 _ => ty,
             }
@@ -727,7 +780,7 @@ impl Types {
         let deepest = |types: &mut dyn Iterator<Item = TyId>, done: &mut HashMap<TyId, usize>| types.map(|inner| self.depth_with(inner, done)).max().unwrap_or(0);
         let inside = match self.kind(ty) {
             TyKind::Builtin { args, .. } => deepest(&mut args.iter().copied(), done),
-            TyKind::Adt { args, .. } => deepest(&mut args.iter().filter_map(GenericArg::as_type), done),
+            TyKind::Adt { args, .. } | TyKind::TraitObj { args, .. } => deepest(&mut args.iter().filter_map(GenericArg::as_type), done),
             TyKind::Tuple(types) | TyKind::Union(types) => deepest(&mut types.iter().copied(), done),
             TyKind::Array(inner) | TyKind::FixedArray(inner, _) | TyKind::Optional(inner) => deepest(&mut [*inner].into_iter(), done),
             TyKind::Function(function) => deepest(&mut function.params.iter().map(|param| param.ty).chain([function.ret]), done),
@@ -753,7 +806,7 @@ impl Types {
         }
         match kind {
             TyKind::Builtin { args, .. } => args.iter().any(|&arg| self.any_seen(arg, test, seen)),
-            TyKind::Adt { args, .. } => args.iter().any(|arg| match arg {
+            TyKind::Adt { args, .. } | TyKind::TraitObj { args, .. } => args.iter().any(|arg| match arg {
                 GenericArg::Type(t) => self.any_seen(*t, test, seen),
                 GenericArg::Const(ConstArg::Val(ConstVal::Type(t))) => self.any_seen(*t, test, seen),
                 GenericArg::Const(_) => false,
@@ -815,14 +868,34 @@ impl Types {
                 .collect::<Vec<_>>()
                 .join(" | "),
             TyKind::Any => "Any".to_string(),
+            TyKind::TraitObj { trait_def, args, send } => {
+                let name = names.def_name(*trait_def);
+                let base = if args.is_empty() {
+                    name
+                } else {
+                    let rendered: Vec<String> = args
+                        .iter()
+                        .map(|arg| match arg {
+                            GenericArg::Type(t) => self.render(*t, names),
+                            GenericArg::Const(c) => self.render_const(c, names),
+                        })
+                        .collect();
+                    format!("{name}<{}>", rendered.join(", "))
+                };
+                if *send { format!("dyn ({base} + Send)") } else { format!("dyn {base}") }
+            }
             TyKind::Function(function) => {
                 let params: Vec<String> = function
                     .params
                     .iter()
                     .map(|param| if param.is_var { format!("var {}", self.render(param.ty, names)) } else { self.render(param.ty, names) })
                     .collect();
-                let send = if function.send { "Send " } else { "" };
-                format!("{send}({}) -> {}", params.join(", "), self.render(function.ret, names))
+                if function.extern_c {
+                    format!("extern \"C\" fn({}) -> {}", params.join(", "), self.render(function.ret, names))
+                } else {
+                    let send = if function.send { "Send " } else { "" };
+                    format!("{send}fn({}) -> {}", params.join(", "), self.render(function.ret, names))
+                }
             }
         }
     }
@@ -1000,8 +1073,8 @@ mod tests {
         assert_eq!(types.render(tuple, &names), "(Int, String)");
         assert_eq!(types.render(one, &names), "(Int,)");
         assert_eq!(types.render(array, &names), "[UInt8; 4]");
-        assert_eq!(types.render(function, &names), "Send (Int, var Point<T>) -> Null");
-        assert_eq!(types.render(optional_function, &names), "(Send (Int, var Point<T>) -> Null)?");
+        assert_eq!(types.render(function, &names), "Send fn(Int, var Point<T>) -> Null");
+        assert_eq!(types.render(optional_function, &names), "(Send fn(Int, var Point<T>) -> Null)?");
         assert_eq!(types.render(TyId::FLOAT32, &names), "Float32");
         assert_eq!(types.render(TyId::FLOAT, &names), "Float");
     }

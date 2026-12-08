@@ -92,12 +92,21 @@ impl Builder<'_> {
         for ty in globals {
             self.ensure(ty);
         }
+        let types = &self.program.types;
         let valued: HashSet<FuncId> = module
             .functions
             .iter()
-            .flat_map(|(_, function)| function.blocks.iter())
-            .flat_map(|(_, block)| block.insts.iter())
-            .filter_map(|inst| if let Op::Closure { func, .. } = &inst.op { Some(*func) } else { None })
+            .flat_map(|(_, function)| {
+                function.blocks.iter().flat_map(move |(_, block)| {
+                    block.insts.iter().filter_map(move |inst| {
+                        let Op::Closure { func, .. } = &inst.op else { return None };
+                        let is_extern_c = inst
+                            .dest
+                            .is_some_and(|dest| matches!(types.kind(function.regs[dest].ty), TyKind::Function(f) if f.extern_c));
+                        (!is_extern_c).then_some(*func)
+                    })
+                })
+            })
             .collect();
         for (id, function) in module.functions.iter() {
             self.ensure(function.ret);
@@ -137,6 +146,12 @@ impl Builder<'_> {
                 let closure = self.table.reserve_object(format!("closure#{}", id.index()));
                 self.closures.insert(id, closure);
                 self.queue.push(Work::Closure(closure, members));
+            }
+        }
+        for vtable in &module.vtables {
+            let cid = self.ensure(vtable.concrete);
+            if !self.table.get(cid).is_reference() && (vtable.needs_box_for_value || self.table.pair_payload(cid) == PairPayload::Boxed) {
+                self.boxed(vtable.concrete);
             }
         }
     }
@@ -196,13 +211,15 @@ impl Builder<'_> {
                 self.table.add(name, Kind::Pair)
             }
             TyKind::Any => self.table.add("Any", Kind::Pair),
+            TyKind::TraitObj { .. } => {
+                let name = self.name(ty);
+                self.table.add(name, Kind::TraitObj)
+            }
+            TyKind::Function(f) if f.extern_c => self.scalar(ty, Scalar::I64),
             TyKind::Array(_) | TyKind::Function(_) => self.reserve(ty),
             TyKind::Builtin { kind, .. } => match kind {
-                BuiltinTy::Pointer => {
-                    let address = self.ensure(TyId::UINT64);
-                    let name = self.name(ty);
-                    self.table.add(name, Kind::Struct(vec![address]))
-                }
+                BuiltinTy::Pointer => self.scalar(ty, Scalar::I64),
+                BuiltinTy::F32x4 | BuiltinTy::F64x2 | BuiltinTy::I32x4 | BuiltinTy::I64x2 | BuiltinTy::I16x8 | BuiltinTy::I8x16 => self.scalar(ty, Scalar::V128),
                 _ => self.reserve(ty),
             },
             TyKind::Adt { def, args } => self.adt(ty, def, &args),
@@ -371,6 +388,7 @@ impl Builder<'_> {
                 Kind::List(self.ensure(element))
             }
             BuiltinTy::Task => Kind::Handle(HandleKind::Task, vec![self.ensure(first.expect("a task has a result type"))]),
+            BuiltinTy::Thread => Kind::Handle(HandleKind::Thread, vec![self.ensure(first.expect("a thread has a result type"))]),
             BuiltinTy::Sender | BuiltinTy::Receiver => {
                 self.channel(first.expect("an end has a message type"));
                 Kind::Handle(if kind == BuiltinTy::Sender { HandleKind::Sender } else { HandleKind::Receiver }, Vec::new())
@@ -381,7 +399,7 @@ impl Builder<'_> {
             BuiltinTy::AtomicBool => Kind::Handle(HandleKind::AtomicBool, Vec::new()),
             BuiltinTy::PortEnd => Kind::Handle(HandleKind::Port, Vec::new()),
             BuiltinTy::Stream => Kind::Closure(Vec::new()),
-            BuiltinTy::Pointer => unreachable!("Pointer is a value type"),
+            BuiltinTy::Pointer | BuiltinTy::F32x4 | BuiltinTy::F64x2 | BuiltinTy::I32x4 | BuiltinTy::I64x2 | BuiltinTy::I16x8 | BuiltinTy::I8x16 => unreachable!("value builtin"),
         }
     }
 }

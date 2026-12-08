@@ -1,0 +1,443 @@
+// Command encoders and compute passes.
+
+import std.error.ErrorKind
+import std.mem.Buffer
+import std.traits.Closeable
+import { last_error } from ._errors
+import { RenderPassDescC } from ._wire
+import {
+    prism_encoder_copy_buffer,
+    prism_encoder_copy_texture,
+    prism_encoder_create,
+    prism_encoder_dispatch,
+    prism_encoder_dispatch_indirect,
+    prism_encoder_free,
+    prism_encoder_submit,
+    prism_encoder_submit_and_read,
+    prism_encoder_submit_and_read_texture,
+    prism_encoder_submit_and_wait,
+    prism_encoder_submit_and_wait_timed,
+    prism_render_begin,
+    prism_render_begin_ex,
+    prism_render_begin_mrt,
+    prism_render_draw,
+    prism_render_draw_indexed,
+    prism_render_draw_indexed_ex,
+    prism_render_draw_indexed_indirect,
+    prism_render_draw_indirect,
+    prism_render_end,
+    prism_render_multi_draw_indexed_indirect,
+    prism_render_set_bind_group,
+    prism_render_set_index_buffer,
+    prism_render_set_index_buffer_ex,
+    prism_render_set_index_buffer_range,
+    prism_render_set_pipeline,
+    prism_render_set_scissor,
+    prism_render_set_vertex_buffer,
+    prism_render_set_vertex_buffer_range,
+    prism_render_set_viewport,
+} from ._lib
+import { BindGroup } from .bind
+import { GpuBuffer } from .buffer
+import { ComputePipeline } from .pipeline
+import { Color, PassDesc, RenderPipeline, Texture } from .render
+
+/// Records draw state and draw calls for one render pass.
+pub class RenderPass {
+    encoder_handle: Int
+
+    pub fn set_pipeline(self, pipeline: RenderPipeline) -> Result<Null, StdError> {
+        let rc = prism_render_set_pipeline(self.encoder_handle, pipeline.raw())
+        if rc < 0 { return Err(last_error("prism_render_set_pipeline failed")) }
+        return Ok(null)
+    }
+
+    pub fn set_bind_group(self, index: Int, group: BindGroup) -> Result<Null, StdError> {
+        let rc = prism_render_set_bind_group(self.encoder_handle, index, group.raw())
+        if rc < 0 { return Err(last_error("prism_render_set_bind_group failed")) }
+        return Ok(null)
+    }
+
+    pub fn set_vertex_buffer<T>(self, slot: Int, buffer: GpuBuffer<T>) -> Result<Null, StdError> {
+        let rc = prism_render_set_vertex_buffer(self.encoder_handle, slot, buffer.raw())
+        if rc < 0 { return Err(last_error("prism_render_set_vertex_buffer failed")) }
+        return Ok(null)
+    }
+
+    /// Binds a sub-range `[first .. first + count]` (in `T` elements) of `buf` to vertex slot `slot`.
+    pub fn set_vertex_buffer_range<T>(self, slot: Int, buf: GpuBuffer<T>, first: Int, count: Int) -> Result<Null, StdError> {
+        if first < 0 || count < 0 {
+            return Err(StdError.new(ErrorKind.InvalidData, "set_vertex_buffer_range negative offset or count"))
+        }
+        let elem_sz = @size_of(T)
+        let offset_bytes = first * elem_sz
+        let size_bytes = count * elem_sz
+        if (offset_bytes % 4) != 0 || (size_bytes % 4) != 0 {
+            return Err(StdError.new(ErrorKind.InvalidData, "set_vertex_buffer_range byte offset (${offset_bytes}) and size (${size_bytes}) must be multiples of 4"))
+        }
+        if offset_bytes + size_bytes > buf.size_bytes() {
+            return Err(StdError.new(ErrorKind.InvalidData, "set_vertex_buffer_range exceeds buffer size"))
+        }
+        let rc = prism_render_set_vertex_buffer_range(self.encoder_handle, slot, buf.raw(), offset_bytes, size_bytes)
+        if rc < 0 { return Err(last_error("prism_render_set_vertex_buffer_range failed")) }
+        return Ok(null)
+    }
+
+    /// Sets the `UInt32` index buffer used by `draw_indexed`.
+    pub fn set_index_buffer(self, buffer: GpuBuffer<UInt32>) -> Result<Null, StdError> {
+        let rc = prism_render_set_index_buffer(self.encoder_handle, buffer.raw())
+        if rc < 0 { return Err(last_error("prism_render_set_index_buffer failed")) }
+        return Ok(null)
+    }
+
+    /// Binds a sub-range `[first .. first + count]` (in `UInt32` elements) of `buf` as the index buffer.
+    pub fn set_index_buffer_range(self, buf: GpuBuffer<UInt32>, first: Int, count: Int) -> Result<Null, StdError> {
+        if first < 0 || count < 0 {
+            return Err(StdError.new(ErrorKind.InvalidData, "set_index_buffer_range negative offset or count"))
+        }
+        let offset_bytes = first * 4
+        let size_bytes = count * 4
+        if offset_bytes + size_bytes > buf.size_bytes() {
+            return Err(StdError.new(ErrorKind.InvalidData, "set_index_buffer_range exceeds buffer size"))
+        }
+        let rc = prism_render_set_index_buffer_range(self.encoder_handle, buf.raw(), 1, offset_bytes, size_bytes)
+        if rc < 0 { return Err(last_error("prism_render_set_index_buffer_range failed")) }
+        return Ok(null)
+    }
+
+    /// Sets a `UInt16` index buffer used by `draw_indexed`.
+    pub fn set_index_buffer_u16(self, buffer: GpuBuffer<UInt16>) -> Result<Null, StdError> {
+        let rc = prism_render_set_index_buffer_ex(self.encoder_handle, buffer.raw(), 0)
+        if rc < 0 { return Err(last_error("prism_render_set_index_buffer_ex failed")) }
+        return Ok(null)
+    }
+
+    /// Binds a sub-range `[first .. first + count]` (in `UInt16` elements) of `buf` as the index buffer.
+    pub fn set_index_buffer_u16_range(self, buf: GpuBuffer<UInt16>, first: Int, count: Int) -> Result<Null, StdError> {
+        if first < 0 || count < 0 {
+            return Err(StdError.new(ErrorKind.InvalidData, "set_index_buffer_u16_range negative offset or count"))
+        }
+        let offset_bytes = first * 2
+        let size_bytes = count * 2
+        if (offset_bytes % 4) != 0 || (size_bytes % 4) != 0 {
+            return Err(StdError.new(ErrorKind.InvalidData, "set_index_buffer_u16_range byte offset (${offset_bytes}) and size (${size_bytes}) must be multiples of 4"))
+        }
+        if offset_bytes + size_bytes > buf.size_bytes() {
+            return Err(StdError.new(ErrorKind.InvalidData, "set_index_buffer_u16_range exceeds buffer size"))
+        }
+        let rc = prism_render_set_index_buffer_range(self.encoder_handle, buf.raw(), 0, offset_bytes, size_bytes)
+        if rc < 0 { return Err(last_error("prism_render_set_index_buffer_range failed")) }
+        return Ok(null)
+    }
+
+    pub fn set_viewport(self, x: Float, y: Float, w: Float, h: Float, min_depth: Float = 0.0, max_depth: Float = 1.0) -> Result<Null, StdError> {
+        let rc = prism_render_set_viewport(self.encoder_handle, x, y, w, h, min_depth, max_depth)
+        if rc < 0 { return Err(last_error("prism_render_set_viewport failed")) }
+        return Ok(null)
+    }
+
+    pub fn set_scissor(self, x: Int, y: Int, w: Int, h: Int) -> Result<Null, StdError> {
+        let rc = prism_render_set_scissor(self.encoder_handle, x, y, w, h)
+        if rc < 0 { return Err(last_error("prism_render_set_scissor failed")) }
+        return Ok(null)
+    }
+
+    pub fn draw(self, vertices: Int, instances: Int = 1) -> Result<Null, StdError> {
+        let rc = prism_render_draw(self.encoder_handle, vertices, instances)
+        if rc < 0 { return Err(last_error("prism_render_draw failed")) }
+        return Ok(null)
+    }
+
+    pub fn draw_indexed(self, indices: Int, instances: Int = 1) -> Result<Null, StdError> {
+        let rc = prism_render_draw_indexed(self.encoder_handle, indices, instances)
+        if rc < 0 { return Err(last_error("prism_render_draw_indexed failed")) }
+        return Ok(null)
+    }
+
+    pub fn draw_indexed_ex(self, indices: Int, instances: Int = 1, first_index: Int = 0, base_vertex: Int = 0, first_instance: Int = 0) -> Result<Null, StdError> {
+        let rc = prism_render_draw_indexed_ex(self.encoder_handle, indices, instances, first_index, base_vertex, first_instance)
+        if rc < 0 { return Err(last_error("prism_render_draw_indexed_ex failed")) }
+        return Ok(null)
+    }
+
+    /// Issues an indirect non-indexed draw from 4 `UInt32` arguments at element `offset` in `args`.
+    pub fn draw_indirect(self, args: GpuBuffer<UInt32>, offset: Int = 0) -> Result<Null, StdError> {
+        if offset < 0 { return Err(StdError.new(ErrorKind.InvalidData, "draw_indirect negative offset")) }
+        let rc = prism_render_draw_indirect(self.encoder_handle, args.raw(), offset * 4)
+        if rc < 0 { return Err(last_error("prism_render_draw_indirect failed")) }
+        return Ok(null)
+    }
+
+    /// Issues an indirect indexed draw from 5 `UInt32` arguments at element `offset` in `args`.
+    pub fn draw_indexed_indirect(self, args: GpuBuffer<UInt32>, offset: Int = 0) -> Result<Null, StdError> {
+        if offset < 0 { return Err(StdError.new(ErrorKind.InvalidData, "draw_indexed_indirect negative offset")) }
+        let rc = prism_render_draw_indexed_indirect(self.encoder_handle, args.raw(), offset * 4)
+        if rc < 0 { return Err(last_error("prism_render_draw_indexed_indirect failed")) }
+        return Ok(null)
+    }
+
+    /// Issues `count` indirect indexed draws (5 `UInt32` each) starting at element `offset` in `args`.
+    pub fn multi_draw_indexed_indirect(self, args: GpuBuffer<UInt32>, offset: Int, count: Int) -> Result<Null, StdError> {
+        if offset < 0 || count < 0 { return Err(StdError.new(ErrorKind.InvalidData, "multi_draw_indexed_indirect negative offset or count")) }
+        let rc = prism_render_multi_draw_indexed_indirect(self.encoder_handle, args.raw(), offset * 4, count)
+        if rc < 0 { return Err(last_error("prism_render_multi_draw_indexed_indirect failed")) }
+        return Ok(null)
+    }
+
+    pub fn vertices<T>(self, buffer: GpuBuffer<T>, slot: Int = 0) -> Result<Null, StdError> {
+        return self.set_vertex_buffer(slot, buffer)
+    }
+
+    pub fn indices(self, buffer: GpuBuffer<UInt32>) -> Result<Null, StdError> {
+        return self.set_index_buffer(buffer)
+    }
+
+    pub fn indices_u16(self, buffer: GpuBuffer<UInt16>) -> Result<Null, StdError> {
+        return self.set_index_buffer_u16(buffer)
+    }
+}
+
+/// Records compute dispatches and buffer copies on a `CommandEncoder`.
+pub class ComputePass {
+    encoder_handle: Int
+    var pipeline_handle: Int
+    var group_handle: Int
+
+    pub fn set_pipeline(var self, pipeline: ComputePipeline) {
+        self.pipeline_handle = pipeline.raw()
+    }
+
+    pub fn set_bind_group(var self, group: BindGroup) {
+        self.group_handle = group.raw()
+    }
+
+    pub fn dispatch(self, gx: Int, gy: Int = 1, gz: Int = 1) -> Result<Null, StdError> {
+        let rc = prism_encoder_dispatch(self.encoder_handle, self.pipeline_handle, self.group_handle, gx, gy, gz)
+        if rc < 0 { return Err(last_error("prism_encoder_dispatch failed")) }
+        return Ok(null)
+    }
+
+    /// Dispatches compute workgroups from 3 `UInt32` arguments at element `offset` in `args`.
+    pub fn dispatch_indirect(self, args: GpuBuffer<UInt32>, offset: Int = 0) -> Result<Null, StdError> {
+        if offset < 0 { return Err(StdError.new(ErrorKind.InvalidData, "dispatch_indirect negative offset")) }
+        let rc = prism_encoder_dispatch_indirect(self.encoder_handle, self.pipeline_handle, self.group_handle, args.raw(), offset * 4)
+        if rc < 0 { return Err(last_error("prism_encoder_dispatch_indirect failed")) }
+        return Ok(null)
+    }
+}
+
+/// GPU command encoder for recording and submitting work.
+pub class CommandEncoder: (Closeable) {
+    handle: Int
+    dev_handle: Int
+    closed: AtomicBool
+
+    pub fn from_raw(handle: Int, dev_handle: Int) -> CommandEncoder {
+        return CommandEncoder { handle: handle, dev_handle: dev_handle, closed: AtomicBool.new(false) }
+    }
+
+    pub fn compute_pass(self, body: fn(var ComputePass) -> Result<Null, StdError>) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        var pass = ComputePass { encoder_handle: self.handle, pipeline_handle: 0, group_handle: 0 }
+        return body(pass)
+    }
+
+    /// Records a render pass into `target`, keeping its existing pixels.
+    pub fn render_pass(self, target: Texture, body: fn(var RenderPass) -> Result<Null, StdError>) -> Result<Null, StdError> {
+        return self.run_render(target, 0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, body)
+    }
+
+    /// Records a render pass into `target` after clearing it to `color`.
+    pub fn render_pass_clear(self, target: Texture, color: Color, body: fn(var RenderPass) -> Result<Null, StdError>) -> Result<Null, StdError> {
+        return self.run_render(target, 1, color, body)
+    }
+
+    /// Records a render pass configured by `PassDesc` (supports MRT, depth, and resolve attachments).
+    pub fn render_pass_with(self, desc: PassDesc, body: fn(var RenderPass) -> Result<Null, StdError>) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        let has_clear = if desc.clear_color != null { 1 } else { 0 }
+        let cc = desc.clear_color ?? Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+        let d_handle = match desc.depth_tex {
+            Some(dt) => dt.raw()
+            None => 0
+        }
+        let d_has_clear = if desc.depth_clear_val != null { 1 } else { 0 }
+        let d_clear = desc.depth_clear_val ?? 1.0
+        let r_handle = match desc.resolve_tex {
+            Some(rt) => rt.raw()
+            None => 0
+        }
+        let color_handle = match desc.target {
+            Some(t) => t.raw()
+            None => 0
+        }
+        var begun = 0
+        if desc.extra_targets.len() == 0 {
+            var cdesc = RenderPassDescC {
+                color_tex: color_handle,
+                has_clear: has_clear,
+                r: cc.r,
+                g: cc.g,
+                b: cc.b,
+                a: cc.a,
+                depth_tex: d_handle,
+                depth_has_clear: d_has_clear,
+                depth_clear: d_clear,
+                resolve_tex: r_handle,
+            }
+            begun = prism_render_begin_ex(self.handle, cdesc)
+        } else {
+            let count = 1 + desc.extra_targets.len()
+            var texs: [Int] = [0; count]
+            var resolves: [Int] = [0; count]
+            var has_clears: [Int] = [0; count]
+            var rgba: [Float] = [0.0; count * 4]
+            texs[0] = color_handle
+            resolves[0] = r_handle
+            has_clears[0] = has_clear
+            rgba[0] = cc.r
+            rgba[1] = cc.g
+            rgba[2] = cc.b
+            rgba[3] = cc.a
+            var i = 0
+            while i < desc.extra_targets.len() {
+                let idx = i + 1
+                texs[idx] = desc.extra_targets[i].raw()
+                let ec = desc.extra_clears[i]
+                if ec != null {
+                    has_clears[idx] = 1
+                    rgba[idx * 4] = ec.r
+                    rgba[idx * 4 + 1] = ec.g
+                    rgba[idx * 4 + 2] = ec.b
+                    rgba[idx * 4 + 3] = ec.a
+                }
+                i += 1
+            }
+            begun = prism_render_begin_mrt(self.handle, texs, resolves, has_clears, rgba, d_handle, d_has_clear, d_clear)
+        }
+        if begun < 0 { return Err(last_error("prism_render_begin failed")) }
+        var pass = RenderPass { encoder_handle: self.handle }
+        let res = body(pass)
+        let ended = prism_render_end(self.handle)
+        match res {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        if ended < 0 { return Err(last_error("prism_render_end failed")) }
+        return Ok(null)
+    }
+
+    fn run_render(self, target: Texture, has_clear: Int, color: Color, body: fn(var RenderPass) -> Result<Null, StdError>) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        let begun = prism_render_begin(self.handle, target.raw(), has_clear, color.r, color.g, color.b, color.a)
+        if begun < 0 { return Err(last_error("prism_render_begin failed")) }
+        var pass = RenderPass { encoder_handle: self.handle }
+        let res = body(pass)
+        let ended = prism_render_end(self.handle)
+        match res {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        if ended < 0 { return Err(last_error("prism_render_end failed")) }
+        return Ok(null)
+    }
+
+    /// Submits, waits, and returns the `width * height * 4` RGBA bytes of `tex`.
+    pub fn submit_and_read_texture(self, tex: Texture) -> Result<[UInt8], StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        let n = tex.width() * tex.height() * 4
+        let buf = Buffer<UInt8>.alloc(n)
+        let rc = prism_encoder_submit_and_read_texture(self.dev_handle, self.handle, tex.raw(), buf.as_ptr(), n)
+        if rc < 0 {
+            let _ = buf.close()
+            return Err(last_error("prism_encoder_submit_and_read_texture failed"))
+        }
+        var out: [UInt8] = [0; n]
+        let p = buf.as_ptr()
+        var i = 0
+        while i < n {
+            out[i] = p[i]
+            i += 1
+        }
+        let _ = buf.close()
+        return Ok(out)
+    }
+
+    pub fn dispatch_compute(self, pipeline: ComputePipeline, group: BindGroup, gx: Int, gy: Int = 1, gz: Int = 1) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        let rc = prism_encoder_dispatch(self.handle, pipeline.raw(), group.raw(), gx, gy, gz)
+        if rc < 0 { return Err(last_error("prism_encoder_dispatch failed")) }
+        return Ok(null)
+    }
+
+    pub fn copy_buffer<T>(self, src: GpuBuffer<T>, src_off: Int, dst: GpuBuffer<T>, dst_off: Int, count: Int) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        let elem_sz = @size_of(T)
+        let rc = prism_encoder_copy_buffer(self.handle, src.raw(), src_off * elem_sz, dst.raw(), dst_off * elem_sz, count * elem_sz)
+        if rc < 0 { return Err(last_error("prism_encoder_copy_buffer failed")) }
+        return Ok(null)
+    }
+
+    /// Copies a 2D/layered region from `src` to `dst`.
+    pub fn copy_texture(
+        self,
+        src: Texture,
+        dst: Texture,
+        w: Int,
+        h: Int,
+        src_mip: Int = 0,
+        src_layer: Int = 0,
+        dst_mip: Int = 0,
+        dst_layer: Int = 0,
+        layers: Int = 1,
+    ) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        let rc = prism_encoder_copy_texture(self.handle, src.raw(), src_mip, src_layer, dst.raw(), dst_mip, dst_layer, w, h, layers)
+        if rc < 0 { return Err(last_error("prism_encoder_copy_texture failed")) }
+        return Ok(null)
+    }
+
+    pub fn submit(self) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        let rc = prism_encoder_submit(self.dev_handle, self.handle)
+        if rc < 0 { return Err(last_error("prism_encoder_submit failed")) }
+        return Ok(null)
+    }
+
+    pub fn submit_and_wait(self) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        let rc = prism_encoder_submit_and_wait(self.dev_handle, self.handle)
+        if rc < 0 { return Err(last_error("prism_encoder_submit_and_wait failed")) }
+        return Ok(null)
+    }
+
+    pub fn submit_and_read<T>(self, src: GpuBuffer<T>, var dst: Buffer<T>) -> Result<Null, StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        let elem_sz = @size_of(T)
+        let bytes = dst.len() * elem_sz
+        if bytes > src.size_bytes() {
+            return Err(StdError.other("download size (${bytes} bytes) exceeds buffer size (${src.size_bytes()} bytes)"))
+        }
+        let rc = prism_encoder_submit_and_read(self.dev_handle, self.handle, src.raw(), 0, dst.as_ptr().cast<UInt8>(), bytes)
+        if rc < 0 { return Err(last_error("prism_encoder_submit_and_read failed")) }
+        return Ok(null)
+    }
+
+    /// Submits, waits, and returns pure GPU execution time in nanoseconds, or `-1` if timestamps are unsupported.
+    pub fn submit_and_wait_ns(self) -> Result<Int, StdError> {
+        if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
+        let ns = prism_encoder_submit_and_wait_timed(self.dev_handle, self.handle)
+        if ns == -2 { return Ok(-1) }
+        if ns < 0 { return Err(last_error("prism_encoder_submit_and_wait_timed failed")) }
+        return Ok(ns)
+    }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            if self.handle != 0 {
+                let _ = prism_encoder_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}

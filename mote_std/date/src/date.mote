@@ -36,7 +36,7 @@ pub struct Date: (Eq, Ord, Display) {
     }
 
     /// `YYYY-MM-DD`.
-    pub fn parse(text: String) -> Result<Date, Error> {
+    pub fn parse(text: String) -> Result<Date, StdError> {
         let parts = text.split("-")
         if parts.len() != 3 { return Err(bad("a date", text)) }
         let year = digits(parts.get(0), 4, "a year")?

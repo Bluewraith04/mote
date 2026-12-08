@@ -29,11 +29,12 @@ extend<T> Receiver<T> {
 
 extend<T> Mutex<T> {
     pub fn new(value: T) -> Mutex<T> { return @__mutex_new(@__deep_clone(value)) }
-    pub fn lock<R>(self, work: Send (var T) -> R) -> R {
+    pub fn lock<R>(self, work: Send fn(var T) -> R) -> R {
         var value = @__mutex_take(self)
         let result = work(value)
+        let copy = @__deep_clone(result)
         @__mutex_put(self, value)
-        return @__deep_clone(result)
+        return copy
     }
     pub fn get(self) -> T {
         let value = @__mutex_take(self)
@@ -50,7 +51,7 @@ extend<T> Mutex<T> {
 
 extend<T> Once<T> {
     pub fn new() -> Once<T> { return @__once_new() }
-    pub fn get_or_init(self, init: Send () -> T) -> T {
+    pub fn get_or_init(self, init: Send fn() -> T) -> T {
         if @__once_begin(self) { @__once_finish(self, init()) }
         return @__once_value(self)
     }

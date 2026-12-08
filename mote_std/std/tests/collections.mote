@@ -108,6 +108,8 @@ test "a map looks up, removes and clears" {
     assert(m.contains_key("a"), "has a")
     assert(!m.contains_key("z"), "no z")
     assert_eq(m.get_or("z", -1), -1)
+    assert_eq(m.get_opt("b")!, 2)
+    assert(m.get_opt("z") == null, "get_opt of a missing key")
     assert_eq(m["a"], 1)
     m.remove("a")
     assert(!m.contains_key("a"), "removed")

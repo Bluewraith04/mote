@@ -1,9 +1,9 @@
 // Calls to the external library with a buffer for its answer.
 
-pub fn invalid(text: String) -> Error { return Error.new(ErrorKind.InvalidData, text) }
+pub fn invalid(text: String) -> StdError { return StdError.new(ErrorKind.InvalidData, text) }
 
 // The text an external call puts in a buffer, asking again with a larger one when it did not fit; an `Err` when the call reports a mistake.
-pub fn call(run: ([UInt8]) -> Int) -> Result<String, Error> {
+pub fn call(run: fn([UInt8]) -> Int) -> Result<String, StdError> {
     var buffer: [UInt8] = [0; 4096]
     var result = run(buffer)
     var size = if result >= 0 { result } else { -result - 1 }

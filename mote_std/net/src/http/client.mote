@@ -33,7 +33,7 @@ pub struct Options {
     pub max_body: Int = 67108864
 }
 
-fn open_wire(url: Url, options: Options) -> Result<Wire, Error> {
+fn open_wire(url: Url, options: Options) -> Result<Wire, StdError> {
     let tcp = TcpStream.connect_within(url.host, url.port, options.timeout_ms)?
     tcp.set_timeout(options.timeout_ms)
     if !url.secure { return Ok(Wire.Plain(tcp)) }
@@ -41,7 +41,7 @@ fn open_wire(url: Url, options: Options) -> Result<Wire, Error> {
     return Ok(Wire.Secure(secure))
 }
 
-fn read_response(var reader: Reader, method: String, limit: Int) -> Result<Response, Error> {
+fn read_response(var reader: Reader, method: String, limit: Int) -> Result<Response, StdError> {
     while true {
         let line = reader.line(MAX_LINE)?
         if line == null { return Err(invalid("the server closed without answering")) }
@@ -86,21 +86,21 @@ fn request_bytes(method: String, url: Url, headers: [(String, String)], body: [U
     return out.to_array()
 }
 
-fn once(method: String, address: String, headers: [(String, String)], body: [UInt8], options: Options) -> Result<Response, Error> {
+fn once(method: String, address: String, headers: [(String, String)], body: [UInt8], options: Options) -> Result<Response, StdError> {
     let url = parse_url(address)?
     let wire = open_wire(url, options)?
     var reader = Reader.new(wire)
     let sent = wire.write(request_bytes(method, url, headers, body))
     if sent.is_err() {
         wire.close()
-        return Err(Error.new(ErrorKind.Other, "${address}: ${failure_text(sent)}"))
+        return Err(StdError.new(ErrorKind.Other, "${address}: ${failure_text(sent)}"))
     }
     let got = read_response(reader, method, options.max_body)
     wire.close()
     return got
 }
 
-fn resolve(base: String, location: String) -> Result<String, Error> {
+fn resolve(base: String, location: String) -> Result<String, StdError> {
     if location.starts_with("http://") || location.starts_with("https://") { return Ok(location) }
     let url = parse_url(base)?
     if location.starts_with("/") { return Ok(origin(url) + location) }
@@ -113,7 +113,7 @@ fn resolve(base: String, location: String) -> Result<String, Error> {
 }
 
 /// Sends a request and reads the whole response; `headers` are `(name, value)` pairs. Redirects are followed up to `options.max_redirects`, a 303 (and a 301 or 302 after a POST) as a GET without a body.
-pub fn send(method: String, address: String, headers: [(String, String)] = [], body: [UInt8] = [], options: Options = Options()) -> Result<Response, Error> {
+pub fn send(method: String, address: String, headers: [(String, String)] = [], body: [UInt8] = [], options: Options = Options()) -> Result<Response, StdError> {
     var current = address
     var verb = method
     var payload = body
@@ -136,15 +136,15 @@ pub fn send(method: String, address: String, headers: [(String, String)] = [], b
 }
 
 /// A GET.
-pub fn get(address: String, options: Options = Options()) -> Result<Response, Error> { return send("GET", address, options=options) }
+pub fn get(address: String, options: Options = Options()) -> Result<Response, StdError> { return send("GET", address, options=options) }
 
 /// A POST of bytes with a content type.
-pub fn post(address: String, body: [UInt8], content_type: String, options: Options = Options()) -> Result<Response, Error> {
+pub fn post(address: String, body: [UInt8], content_type: String, options: Options = Options()) -> Result<Response, StdError> {
     return send("POST", address, [("content-type", content_type)], body, options)
 }
 
 /// Connects to a `ws://` or `wss://` address and shakes hands; the socket then waits for ever.
-pub fn connect_websocket(address: String, options: Options = Options()) -> Result<WebSocket, Error> {
+pub fn connect_websocket(address: String, options: Options = Options()) -> Result<WebSocket, StdError> {
     let url = parse_url(address)?
     let wire = open_wire(url, options)?
     var reader = Reader.new(wire)
@@ -153,13 +153,13 @@ pub fn connect_websocket(address: String, options: Options = Options()) -> Resul
     let result = websocket_handshake(wire, reader, asked, key)
     if result.is_err() {
         wire.close()
-        return Err(Error.new(ErrorKind.InvalidData, "${address}: ${failure_text(result)}"))
+        return Err(StdError.new(ErrorKind.InvalidData, "${address}: ${failure_text(result)}"))
     }
     wire.set_timeout(-1)
     return Ok(WebSocket.new(reader, true))
 }
 
-fn websocket_handshake(wire: Wire, var reader: Reader, asked: String, key: String) -> Result<Null, Error> {
+fn websocket_handshake(wire: Wire, var reader: Reader, asked: String, key: String) -> Result<Null, StdError> {
     wire.write(asked.bytes())?
     let line = reader.line(MAX_LINE)?
     if line == null || !line.contains(" 101") { return Err(invalid("the server did not switch protocols")) }

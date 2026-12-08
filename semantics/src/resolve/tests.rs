@@ -46,11 +46,11 @@ impl Run {
         self.program.render(ty, &self.interner)
     }
 
-    /// A function as `(Int, Int) -> Int`.
+    /// A function as `fn(Int, Int) -> Int`.
     fn signature(&self, def: DefId) -> String {
         let function = self.program.defs[def].function().expect("a function");
         let params: Vec<String> = function.params.iter().map(|param| self.ty(param.ty)).collect();
-        format!("({}) -> {}", params.join(", "), self.ty(function.ret))
+        format!("fn({}) -> {}", params.join(", "), self.ty(function.ret))
     }
 
     fn method(&self, owner: DefId, name: &str) -> DefId {
@@ -105,6 +105,43 @@ fn a_module_import_binds_the_last_segment_or_the_alias() {
     let util = run.module("util");
     assert_eq!(run.resolved("main", "util"), Some(Resolved::Module(util)));
     assert_eq!(run.resolved("main", "u"), Some(Resolved::Module(util)));
+}
+
+#[test]
+fn path_first_single_item_imports_resolve_exports_and_disambiguate_submodules() {
+    let r = run(&[
+        ("util", "pub fn helper() {}\nfn secret() {}"),
+        ("args.parse", "pub fn parse() {}"),
+        ("args.record", "pub trait Args {}"),
+        ("args", "pub import parse from .args.parse\npub import Args from .args.record"),
+        ("facade", "pub import .util.helper"),
+        ("priv", "pub fn item() {}"),
+        ("pkg", "pub import .priv as sub"),
+        ("main", "import .util.helper\nimport .util.helper as h\nimport args.Args\nimport args.parse\nimport facade.helper as fh\nimport pkg.sub.item"),
+    ]);
+    assert_eq!(r.errors, Vec::<String>::new());
+    assert_eq!(r.resolved("main", "helper"), r.resolved("util", "helper"));
+    assert_eq!(r.resolved("main", "h"), r.resolved("util", "helper"));
+    assert_eq!(r.resolved("main", "Args"), r.resolved("args.record", "Args"));
+    assert_eq!(r.resolved("main", "parse"), r.resolved("args.parse", "parse"));
+    assert_eq!(r.resolved("main", "fh"), r.resolved("util", "helper"));
+    assert_eq!(r.resolved("main", "item"), r.resolved("priv", "item"));
+    assert!(r.exports("facade", "helper"));
+
+    let sub_cycle = run(&[
+        ("sub.b", "pub fn b() {}"),
+        ("sub.a", "import .sub.b\npub fn a() {}"),
+        ("sub", "pub import a from .sub.a"),
+        ("main", "import sub.a"),
+    ]);
+    assert_eq!(sub_cycle.errors, Vec::<String>::new());
+    assert_eq!(sub_cycle.resolved("main", "a"), sub_cycle.resolved("sub.a", "a"));
+
+    let errs = run(&[
+        ("util", "pub fn helper() {}\nfn secret() {}"),
+        ("main", "import .util.secret\nimport .util.missing\nimport .util.helper.extra"),
+    ]);
+    assert_eq!(errs.errors, ["`secret` is private in util", "no `missing` in util", "`helper` is not a module"]);
 }
 
 #[test]
@@ -192,16 +229,16 @@ fn the_prelude_is_visible_without_an_import_and_not_in_the_scope() {
     let run = run(&[("prelude", "pub struct List<T> {}"), ("main", "fn f(xs: List<Int>) {}")]);
     assert_eq!(run.errors, Vec::<String>::new());
     assert!(run.resolved("main", "List").is_none());
-    assert_eq!(run.signature(run.def("main", "f")), "(List<Int>) -> Null");
+    assert_eq!(run.signature(run.def("main", "f")), "fn(List<Int>) -> Null");
 }
 
 #[test]
 fn function_signatures_resolve_to_types() {
-    let run = main("fn add(a: Int, b: Float32) -> Int { return a }\nfn none(x: Int?, y: (Int, String), z: [Int], w: [UInt8; 4]) {}\nfn pick(f: (Int) -> Int | String, u: Int | String) -> Bool { return true }");
+    let run = main("fn add(a: Int, b: Float32) -> Int { return a }\nfn none(x: Int?, y: (Int, String), z: [Int], w: [UInt8; 4]) {}\nfn pick(f: fn(Int) -> Int | String, u: Int | String) -> Bool { return true }");
     assert_eq!(run.errors, Vec::<String>::new());
-    assert_eq!(run.signature(run.def("main", "add")), "(Int, Float32) -> Int");
-    assert_eq!(run.signature(run.def("main", "none")), "(Int?, (Int, String), [Int], [UInt8; 4]) -> Null");
-    assert_eq!(run.signature(run.def("main", "pick")), "((Int) -> String | Int, String | Int) -> Bool");
+    assert_eq!(run.signature(run.def("main", "add")), "fn(Int, Float32) -> Int");
+    assert_eq!(run.signature(run.def("main", "none")), "fn(Int?, (Int, String), [Int], [UInt8; 4]) -> Null");
+    assert_eq!(run.signature(run.def("main", "pick")), "fn(fn(Int) -> String | Int, String | Int) -> Bool");
 }
 
 #[test]
@@ -227,17 +264,17 @@ fn records_collect_fields_traits_and_methods() {
     assert_eq!(grow.receiver, Receiver::Write);
     let new = run.program.defs[run.method(point, "new")].function().expect("a function");
     assert_eq!(new.receiver, Receiver::None);
-    assert_eq!(run.signature(run.method(point, "eq")), "(Point) -> Bool");
+    assert_eq!(run.signature(run.method(point, "eq")), "fn(Point) -> Bool");
 }
 
 #[test]
 fn generics_number_the_owner_first_and_keep_bounds() {
-    let run = main("trait Ord { fn lt(self, other: Self) -> Bool }\nstruct Box<T: Ord> {\n v: T\n fn map<U>(self, f: (T) -> U) -> Box<U> { return Box { v: f(self.v) } }\n}\nfn largest<T: Ord>(xs: List<T>) -> T? { return null }");
+    let run = main("trait Ord { fn lt(self, other: Self) -> Bool }\nstruct Box<T: Ord> {\n v: T\n fn map<U>(self, f: fn(T) -> U) -> Box<U> { return Box { v: f(self.v) } }\n}\nfn largest<T: Ord>(xs: List<T>) -> T? { return null }");
     assert_eq!(run.errors, Vec::<String>::new());
     let boxed = run.def("main", "Box");
     let record = run.program.defs[boxed].record().expect("a record");
     assert_eq!(record.generics[0].bounds(), [Bound { def: run.def("main", "Ord"), args: Vec::new() }]);
-    assert_eq!(run.signature(run.method(boxed, "map")), "((T) -> U) -> Box<U>");
+    assert_eq!(run.signature(run.method(boxed, "map")), "fn(fn(T) -> U) -> Box<U>");
     let map = run.program.defs[run.method(boxed, "map")].function().expect("a function");
     assert_eq!(map.generics.len(), 1);
     let TyKind::Adt { args, .. } = run.program.types.kind(map.ret) else { panic!("an adt") };
@@ -248,7 +285,7 @@ fn generics_number_the_owner_first_and_keep_bounds() {
 fn a_trait_method_sees_self_as_its_first_parameter() {
     let run = main("trait Eq { fn eq(self, other: Self) -> Bool }");
     let eq = run.method(run.def("main", "Eq"), "eq");
-    assert_eq!(run.signature(eq), "(Self) -> Bool");
+    assert_eq!(run.signature(eq), "fn(Self) -> Bool");
 }
 
 #[test]
@@ -279,7 +316,7 @@ fn an_enum_method_cannot_take_var_self() {
 fn aliases_substitute_their_arguments_in_any_order() {
     let run = main("fn f(p: Pair<Int>, i: Id) {}\ntype Pair<T> = (T, T)\ntype Id = Int | String");
     assert_eq!(run.errors, Vec::<String>::new());
-    assert_eq!(run.signature(run.def("main", "f")), "((Int, Int), String | Int) -> Null");
+    assert_eq!(run.signature(run.def("main", "f")), "fn((Int, Int), String | Int) -> Null");
 }
 
 #[test]
@@ -304,7 +341,7 @@ fn unknown_modules_traits_and_values_are_not_types() {
 fn a_type_is_reached_through_a_module_name() {
     let run = run(&[("shapes", "pub struct Point {}"), ("main", "import .shapes\nfn f(p: shapes.Point) {}")]);
     assert_eq!(run.errors, Vec::<String>::new());
-    assert_eq!(run.signature(run.def("main", "f")), "(Point) -> Null");
+    assert_eq!(run.signature(run.def("main", "f")), "fn(Point) -> Null");
 }
 
 #[test]
@@ -366,7 +403,7 @@ fn attributes_are_a_closed_set() {
 fn universal_builtin_types_resolve_without_import() {
     let run = main("fn f(a: Int8, b: Option<Int>, c: List<String>, d: Task<Int>) {}");
     assert_eq!(run.errors, Vec::<String>::new());
-    assert_eq!(run.signature(run.def("main", "f")), "(Int8, Int?, List<String>, Task<Int>) -> Null");
+    assert_eq!(run.signature(run.def("main", "f")), "fn(Int8, Int?, List<String>, Task<Int>) -> Null");
 }
 
 #[test]
@@ -379,6 +416,25 @@ fn std_canonical_items_resolve_by_module_path() {
     assert_eq!(std.program.std.map, Some(std.def("std.collections", "Map")));
     assert_eq!(std.program.std.set, Some(std.def("std.collections", "Set")));
     assert_eq!(std.program.std.result, Some(std.def("std.result", "Result")));
+}
+
+#[test]
+fn repr_c_validates_structs_and_fields() {
+    let ok = main("@repr(C)\nstruct Inner {\n a: UInt8\n b: Int32\n}\n@repr(C)\nstruct Outer {\n inner: Inner\n ptr: Pointer<UInt8>\n opt: Pointer<Inner>?\n arr: [UInt8; 4]\n}");
+    assert_eq!(ok.errors, Vec::<String>::new());
+
+    let bad = main("@repr(C)\nclass NotStruct {\n x: Int\n}\n@repr(C)\nstruct Empty {}\n@repr(C)\nstruct Gen<T> {\n x: T\n}\n@repr(C)\nstruct BadField {\n s: String\n}\n@repr(Rust)\nstruct BadArg {\n x: Int\n}");
+    assert_eq!(
+        bad.errors,
+        [
+            "`@repr` goes on a `struct`",
+            "`@repr` only supports `@repr(C)`",
+            "`@repr(C)` struct cannot be empty",
+            "`@repr(C)` struct cannot be generic",
+            "`@repr(C)` field `x` must have a C-compatible flat type",
+            "`@repr(C)` field `s` must have a C-compatible flat type",
+        ]
+    );
 }
 
 #[test]

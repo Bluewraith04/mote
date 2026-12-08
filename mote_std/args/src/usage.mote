@@ -20,10 +20,10 @@ fn row(name: String, help: String, width: Int) -> String {
 }
 
 /// The usage text of `T`: the synopsis, the doc of the type, the positional arguments and the options with their help and defaults.
-pub fn usage<T>(program: String, flags: List<Flag> = []) -> Result<String, Error> {
+pub fn usage<T>(program: String, flags: List<Flag> = []) -> Result<String, StdError> {
     const info = @type_info(T)
     if info.kind != Kind.Struct && info.kind != Kind.Class {
-        return Err(Error.new(ErrorKind.InvalidData, "args: ${info.name} is not a struct or class"))
+        return Err(StdError.new(ErrorKind.InvalidData, "args: ${info.name} is not a struct or class"))
     }
     let specs = specs_of<T>(flags)?
     var synopsis = "Usage: ${program} [OPTIONS]"

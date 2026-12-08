@@ -7,7 +7,6 @@ mod deadlock;
 mod poller;
 mod preempt;
 mod queues;
-mod seeded;
 mod timers;
 
 /// A small scheduler for a test: no preemption ticker, room for a few hundred tasks.

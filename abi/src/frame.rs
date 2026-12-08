@@ -15,7 +15,7 @@ pub struct FrameDescriptor {
 
 fn offset_of(slot: &Slot) -> u32 {
     match *slot {
-        Slot::Ref(offset) | Slot::Pair(offset) | Slot::Enum { offset, .. } | Slot::Repeat { offset, .. } => offset,
+        Slot::Ref(offset) | Slot::Pair(offset) | Slot::TraitObj(offset) | Slot::Enum { offset, .. } | Slot::Repeat { offset, .. } => offset,
     }
 }
 

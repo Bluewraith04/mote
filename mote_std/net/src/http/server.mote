@@ -11,7 +11,7 @@ import { MAX_LINE, invalid } from ._basic
 import { failure_text, read_body, read_headers } from ._parse
 
 // The next request, or null when the peer closed before sending one.
-fn read_request(var reader: Reader, peer: String, limit: Int) -> Result<Request?, Error> {
+fn read_request(var reader: Reader, peer: String, limit: Int) -> Result<Request?, StdError> {
     var line = reader.line(MAX_LINE)?
     while line != null && line!.is_empty() {
         line = reader.line(MAX_LINE)?
@@ -46,7 +46,7 @@ fn head_of(response: Response, keep_alive: Bool) -> [UInt8] {
     return text.bytes()
 }
 
-fn write_response(wire: Wire, response: Response, keep_alive: Bool, head_only: Bool) -> Result<Null, Error> {
+fn write_response(wire: Wire, response: Response, keep_alive: Bool, head_only: Bool) -> Result<Null, StdError> {
     wire.write(head_of(response, keep_alive))?
     if !head_only && response.body.len() > 0 { wire.write(response.body)? }
     return Ok(null)
@@ -61,23 +61,23 @@ fn wants_keep_alive(request: Request) -> Bool {
 
 /// A server that answers each request with `handler` and runs every connection in a task of its own.
 pub class Server {
-    handler: Send (Request) -> Response
-    sockets: (Send (Request, var WebSocket) -> Null)?
+    handler: Send fn(Request) -> Response
+    sockets: (Send fn(Request, var WebSocket) -> Null)?
     acceptor: TlsAcceptor?
     running: AtomicInt
     timeout_ms: Int
     max_body: Int
 
     /// A server answering each request with `handler`; the timeout is 30 s and the largest body 8 MiB.
-    pub fn new(handler: Send (Request) -> Response) -> Server {
+    pub fn new(handler: Send fn(Request) -> Response) -> Server {
         return Server { handler: handler, sockets: null, acceptor: null, running: AtomicInt(1), timeout_ms: 30000, max_body: 8388608 }
     }
 
     /// A server sharing `state` across connections through a `Mutex<S>`, with an optional WebSocket handler.
     pub fn with_state<S>(
         state: S,
-        handler: Send (Mutex<S>, Request) -> Response,
-        sockets: (Send (Mutex<S>, Request, var WebSocket) -> Null)? = null
+        handler: Send fn(Mutex<S>, Request) -> Response,
+        sockets: (Send fn(Mutex<S>, Request, var WebSocket) -> Null)? = null
     ) -> Server {
         let shared = Mutex.new(state)
         var server = Server.new(|request: Request| handler(shared, request))
@@ -88,7 +88,7 @@ pub class Server {
     }
 
     /// The server with a handler for connections that a response of `Response.upgrade_to_websocket()` turned into WebSockets.
-    pub fn with_sockets(self, sockets: Send (Request, var WebSocket) -> Null) -> Server {
+    pub fn with_sockets(self, sockets: Send fn(Request, var WebSocket) -> Null) -> Server {
         return Server { handler: self.handler, sockets: sockets, acceptor: self.acceptor, running: self.running, timeout_ms: self.timeout_ms, max_body: self.max_body }
     }
 
@@ -103,7 +103,7 @@ pub class Server {
     }
 
     /// Accepts connections until `stop`, each served in its own task.
-    pub fn serve(self, listener: TcpListener) -> Result<Null, Error> {
+    pub fn serve(self, listener: TcpListener) -> Result<Null, StdError> {
         listener.set_timeout(100)
         while self.running.load() == 1 {
             match listener.accept() {
@@ -146,7 +146,7 @@ pub class Server {
         wire.close()
     }
 
-    fn reject(self, wire: Wire, error: Error) -> Result<Bool, Error> {
+    fn reject(self, wire: Wire, error: StdError) -> Result<Bool, StdError> {
         var status = 0
         if error.kind == ErrorKind.InvalidData { status = 400 }
         if error.kind == ErrorKind.Unsupported { status = if error.message.starts_with("body") { 413 } else { 431 } }
@@ -155,7 +155,7 @@ pub class Server {
     }
 
     // One request and its response; whether the connection stays open.
-    fn exchange(self, var reader: Reader) -> Result<Bool, Error> {
+    fn exchange(self, var reader: Reader) -> Result<Bool, StdError> {
         let wire = reader.wire
         var found: Request? = null
         match read_request(reader, wire.peer_addr(), self.max_body) {
@@ -178,7 +178,7 @@ pub class Server {
         return Ok(keep)
     }
 
-    fn upgrade(self, var reader: Reader, request: Request) -> Result<Bool, Error> {
+    fn upgrade(self, var reader: Reader, request: Request) -> Result<Bool, StdError> {
         let wire = reader.wire
         let sockets = self.sockets
         let key = request.header("sec-websocket-key")

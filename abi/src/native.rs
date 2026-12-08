@@ -32,10 +32,52 @@ pub enum CType {
     PortEnd,
     /// A pointer to inline elements of a `[T; N]`, then the length as `int64_t`; a parameter only (`var` copies back).
     FixedArray,
+    /// A `@repr(C)` struct passed by pointer (`var` parameter only).
+    StructRef,
+    /// A stateless `extern "C" fn` callback pointer (`void *`).
+    Callback,
+    /// A `@repr(C)` struct passed or returned by value; how it travels depends on its layout and the platform.
+    StructVal,
+}
+
+/// How one eightbyte of a struct travels in the System V x86-64 convention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegClass {
+    Int,
+    Sse,
+}
+
+/// How a `@repr(C)` struct passed or returned by value crosses a C call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StructPass {
+    /// In one register per eightbyte (System V, up to 16 bytes).
+    Registers(Vec<RegClass>),
+    /// In one integer register (Windows x64, 1, 2, 4 or 8 bytes).
+    Integer,
+    /// By pointer to a copy; a result goes through a hidden pointer.
+    Memory,
+}
+
+/// How a struct of `size` bytes with these scalars (each with its offset) crosses a C call.
+pub fn struct_pass(win64: bool, size: u32, leaves: &[(u32, Scalar)]) -> StructPass {
+    if win64 {
+        return if matches!(size, 1 | 2 | 4 | 8) { StructPass::Integer } else { StructPass::Memory };
+    }
+    if size == 0 || size > 16 {
+        return StructPass::Memory;
+    }
+    let classes = (0..size.div_ceil(8))
+        .map(|word| {
+            let mut inside = leaves.iter().filter(|(offset, _)| offset / 8 == word);
+            let first = inside.next();
+            if first.is_some() && first.into_iter().chain(inside).all(|(_, scalar)| matches!(scalar, Scalar::F32 | Scalar::F64)) { RegClass::Sse } else { RegClass::Int }
+        })
+        .collect();
+    StructPass::Registers(classes)
 }
 
 impl CType {
-    pub const ALL: [CType; 18] = [
+    pub const ALL: [CType; 21] = [
         CType::Void,
         CType::I8,
         CType::I16,
@@ -54,16 +96,19 @@ impl CType {
         CType::NullablePointer,
         CType::PortEnd,
         CType::FixedArray,
+        CType::StructRef,
+        CType::Callback,
+        CType::StructVal,
     ];
 
-    /// The machine values it travels as.
+    /// The machine values it travels as; a by-value struct is not listed, its layout decides.
     pub fn scalars(self) -> &'static [Scalar] {
         match self {
-            CType::Void => &[],
+            CType::Void | CType::StructVal => &[],
             CType::I8 | CType::U8 => &[Scalar::I8],
             CType::I16 | CType::U16 => &[Scalar::I16],
             CType::I32 | CType::U32 => &[Scalar::I32],
-            CType::I64 | CType::U64 | CType::StringIn | CType::StringOut | CType::Pointer | CType::NullablePointer | CType::PortEnd => &[Scalar::I64],
+            CType::I64 | CType::U64 | CType::StringIn | CType::StringOut | CType::Pointer | CType::NullablePointer | CType::PortEnd | CType::StructRef | CType::Callback => &[Scalar::I64],
             CType::F32 => &[Scalar::F32],
             CType::F64 => &[Scalar::F64],
             CType::Array | CType::FixedArray => &[Scalar::I64, Scalar::I64],
@@ -80,12 +125,12 @@ impl CType {
     }
 
     pub fn is_result(self) -> bool {
-        !matches!(self, CType::StringIn | CType::Array | CType::FixedArray | CType::PortEnd)
+        !matches!(self, CType::StringIn | CType::Array | CType::FixedArray | CType::PortEnd | CType::StructRef)
     }
 
     /// Whether a `var` parameter of this type may be passed by reference (or mutable buffer for `FixedArray`).
     pub fn can_be_by_ref(self) -> bool {
-        !matches!(self, CType::Void | CType::StringIn | CType::StringOut | CType::Array | CType::PortEnd)
+        !matches!(self, CType::Void | CType::StringIn | CType::StringOut | CType::Array | CType::PortEnd | CType::StructVal)
     }
 }
 
@@ -123,7 +168,7 @@ pub struct NativeSig {
 impl NativeSig {
     /// Whether each type is allowed where it stands.
     pub fn is_valid(&self) -> bool {
-        self.params.iter().all(|param| param.ty.is_parameter() && (!param.by_ref || param.ty.can_be_by_ref())) && self.ret.is_result()
+        self.params.iter().all(|param| param.ty.is_parameter() && (!param.by_ref || param.ty.can_be_by_ref()) && (param.ty != CType::StructRef || param.by_ref)) && self.ret.is_result()
     }
 
     /// The machine parameters, an array taking two and a by-reference parameter one pointer.
@@ -340,6 +385,9 @@ mod tests {
                 CType::NullablePointer => 15,
                 CType::PortEnd => 16,
                 CType::FixedArray => 17,
+                CType::StructRef => 18,
+                CType::Callback => 19,
+                CType::StructVal => 20,
             }
         }
         for (index, ty) in CType::ALL.iter().enumerate() {
@@ -355,6 +403,28 @@ mod tests {
         assert_eq!(CType::F32.scalars(), [Scalar::F32]);
         assert_eq!(CType::StringIn.scalars(), [Scalar::I64]);
         assert_eq!(CType::Array.scalars(), [Scalar::I64, Scalar::I64]);
+    }
+
+    #[test]
+    fn a_struct_by_value_is_classified_by_eightbyte_on_system_v() {
+        use RegClass::{Int, Sse};
+        let pass = |size, leaves: &[(u32, Scalar)]| struct_pass(false, size, leaves);
+        assert_eq!(pass(8, &[(0, Scalar::F32), (4, Scalar::F32)]), StructPass::Registers(vec![Sse]));
+        assert_eq!(pass(8, &[(0, Scalar::I32), (4, Scalar::F32)]), StructPass::Registers(vec![Int]));
+        assert_eq!(pass(16, &[(0, Scalar::I64), (8, Scalar::F64)]), StructPass::Registers(vec![Int, Sse]));
+        assert_eq!(pass(16, &[(0, Scalar::F64), (8, Scalar::F64)]), StructPass::Registers(vec![Sse, Sse]));
+        assert_eq!(pass(12, &[(0, Scalar::F32), (4, Scalar::F32), (8, Scalar::I32)]), StructPass::Registers(vec![Sse, Int]));
+        assert_eq!(pass(3, &[(0, Scalar::I8), (1, Scalar::I8), (2, Scalar::I8)]), StructPass::Registers(vec![Int]));
+        assert_eq!(pass(24, &[(0, Scalar::I64), (8, Scalar::I64), (16, Scalar::I64)]), StructPass::Memory);
+    }
+
+    #[test]
+    fn a_struct_by_value_is_in_one_register_or_in_memory_on_windows() {
+        assert_eq!(struct_pass(true, 8, &[(0, Scalar::F32), (4, Scalar::F32)]), StructPass::Integer);
+        assert_eq!(struct_pass(true, 4, &[(0, Scalar::I8); 4]), StructPass::Integer);
+        assert_eq!(struct_pass(true, 12, &[(0, Scalar::I32); 3]), StructPass::Memory);
+        assert_eq!(struct_pass(true, 16, &[(0, Scalar::F64), (8, Scalar::F64)]), StructPass::Memory);
+        assert_eq!(struct_pass(true, 3, &[(0, Scalar::I8); 3]), StructPass::Memory);
     }
 
     #[test]
@@ -421,5 +491,27 @@ mod tests {
         assert_eq!(table.libraries, ["m", "c"]);
         assert_eq!(table.functions[2].library, 0);
         assert_eq!(table.functions[2].symbol, "cos");
+    }
+
+    #[test]
+    fn struct_ref_is_by_ref_parameter_only() {
+        assert_eq!(CType::StructRef.scalars(), [Scalar::I64]);
+        assert!(CType::StructRef.is_parameter() && !CType::StructRef.is_result());
+        assert!(NativeSig { params: vec![CParam::by_ref(CType::StructRef)], ret: CType::Void, blocking: false }.is_valid());
+        assert!(!NativeSig { params: vec![CParam::value(CType::StructRef)], ret: CType::Void, blocking: false }.is_valid());
+        assert!(!NativeSig { params: vec![], ret: CType::StructRef, blocking: false }.is_valid());
+    }
+
+    #[test]
+    fn callback_is_a_one_word_parameter_and_result() {
+        assert_eq!(CType::Callback.scalars(), [Scalar::I64]);
+        assert!(CType::Callback.is_parameter() && CType::Callback.is_result());
+        let sig = NativeSig { params: vec![CParam::value(CType::Callback)], ret: CType::Callback, blocking: false };
+        assert!(sig.is_valid());
+        let mut table = LinkTable::new();
+        table.add("cb", "apply", sig.clone(), Span::new(0, 5));
+        let image = LinkImage { table: table.clone(), files: vec!["libcb.so".to_owned()] };
+        let parsed = LinkImage::from_bytes(&image.to_bytes()).expect("round-trip");
+        assert_eq!(parsed.table.functions[0].sig, sig);
     }
 }

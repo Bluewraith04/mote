@@ -165,7 +165,7 @@ fn typetable_a_closure_keeps_its_captures_and_a_shared_var_is_a_cell() {
 
 #[test]
 fn typetable_a_named_function_used_as_a_value_is_a_closure_with_no_captures() {
-    let source = "fn double(x: Int) -> Int {\n    return x * 2\n}\n\nfn apply(f: (Int) -> Int, n: Int) -> Int {\n    if n == 0 {\n        return f(4)\n    }\n    return apply(f, n - 1)\n}\n\nfn main() {\n    println(apply(double, 3))\n}\n";
+    let source = "fn double(x: Int) -> Int {\n    return x * 2\n}\n\nfn apply(f: fn(Int) -> Int, n: Int) -> Int {\n    if n == 0 {\n        return f(4)\n    }\n    return apply(f, n - 1)\n}\n\nfn main() {\n    println(apply(double, 3))\n}\n";
     let (pipeline, map) = mapped(source);
     let (func, _) = pipeline.module.functions.iter().find(|(_, function)| matches!(&function.kind, FunctionKind::Instance(instance) if pipeline.interner.resolve(pipeline.program.defs[instance.def].name) == "double")).unwrap();
     assert!(matches!(&map.table.get(map.closure(func)).kind, Kind::Closure(captures) if captures.is_empty()));

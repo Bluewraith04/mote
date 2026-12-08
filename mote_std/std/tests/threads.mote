@@ -1,0 +1,99 @@
+import std.sync.Channel
+import std.task
+import std.test.assert
+import std.thread.{ available_parallelism, current_id, is_main, scoped, sleep, start, start_with, yield_now, ThreadConfig }
+
+test "main thread identity and affinity across blocking calls" {
+    assert(available_parallelism() >= 1)
+    assert(is_main())
+    let main_id = current_id()
+    sleep(1)
+    assert(is_main())
+    assert(current_id() == main_id)
+
+    let (tx, rx) = Channel<Int>(1)
+    let t = start(|| {
+        assert(!is_main())
+        assert(current_id() != main_id)
+        yield_now()
+        tx.send(42)
+        return current_id()
+    })
+    assert(rx.recv() == 42)
+    assert(is_main())
+    assert(current_id() == main_id)
+    let res = t.join()
+    assert(t.is_finished())
+    match res {
+        Ok(tid) => assert(tid != main_id),
+        Err(e) => assert(false, "thread join failed: " + e.message),
+    }
+    println("affinity ok")
+}
+
+test "start_with valid and invalid config" {
+    let bad = start_with(ThreadConfig { name: "bad", stack_size: -1 }, || 1)
+    assert(bad.is_err())
+
+    let good = start_with(ThreadConfig { name: "worker", stack_size: 262144 }, || 99)
+    match good {
+        Ok(t) => {
+            match t.join() {
+                Ok(v) => assert(v == 99),
+                Err(_) => assert(false),
+            }
+        },
+        Err(_) => assert(false),
+    }
+    println("spawn_with ok")
+}
+
+test "thread scoped waits for all spawned threads" {
+    let m = Mutex(0)
+    let sum = scoped(|var s| {
+        let t1 = s.start(|| {
+            m.lock(|var v| { v = v + 10 })
+            return 10
+        })
+        let t2 = s.start(|| {
+            m.lock(|var v| { v = v + 20 })
+            return 20
+        })
+        return (t1.join().unwrap_or(0)) + (t2.join().unwrap_or(0))
+    })
+    assert(sum == 30)
+    assert(m.get() == 30)
+    println("scope ok")
+}
+
+test "os thread and task.start interop with set_workers" {
+    assert(task.set_workers(2))
+    let (tx, rx) = Channel<Int>(2)
+    let tx2 = tx.clone()
+    let bg = task.start(|| {
+        tx.send(100)
+        return 7
+    })
+    let os_t = start(|| {
+        tx2.send(200)
+        return bg.await()
+    })
+    let a = rx.recv() ?? 0
+    let b = rx.recv() ?? 0
+    assert(a + b == 300)
+    assert(!task.set_workers(1))
+    match os_t.join() {
+        Ok(inner) => assert(inner.unwrap_or(0) == 7),
+        Err(_) => assert(false),
+    }
+    println("interop ok")
+}
+
+test "fault inside thread is caught by join" {
+    let t = start(|| {
+        let xs = [1, 2]
+        return xs[10]
+    })
+    assert(t.join().is_err())
+    println("fault ok")
+}

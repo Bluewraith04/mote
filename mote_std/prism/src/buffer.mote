@@ -1,0 +1,150 @@
+// Safe `Closeable` GPU buffer wrapper (`GpuBuffer<T>`).
+
+import std.error.ErrorKind
+import std.mem.Buffer
+import std.traits.Closeable
+import { last_error } from ._errors
+import { prism_buffer_free, prism_buffer_read, prism_buffer_write } from ._lib
+import { assert_prism_flat } from .types
+
+pub const USAGE_MAP_READ: Int = 1
+pub const USAGE_MAP_WRITE: Int = 2
+pub const USAGE_COPY_SRC: Int = 4
+pub const USAGE_COPY_DST: Int = 8
+pub const USAGE_INDEX: Int = 16
+pub const USAGE_VERTEX: Int = 32
+pub const USAGE_UNIFORM: Int = 64
+pub const USAGE_STORAGE: Int = 128
+pub const USAGE_INDIRECT: Int = 256
+
+/// Typed GPU buffer holding `count` flat `T` elements.
+pub class GpuBuffer<T>: (Closeable) {
+    handle: Int
+    dev_handle: Int
+    count: Int
+    byte_size: Int
+    closed: AtomicBool
+
+    pub fn from_raw(handle: Int, dev_handle: Int, count: Int, byte_size: Int) -> GpuBuffer<T> {
+        return GpuBuffer<T> {
+            handle: handle,
+            dev_handle: dev_handle,
+            count: count,
+            byte_size: byte_size,
+            closed: AtomicBool.new(false),
+        }
+    }
+
+    pub fn raw(self) -> Int { return self.handle }
+    pub fn len(self) -> Int { return self.count }
+    pub fn size_bytes(self) -> Int { return self.byte_size }
+
+    /// Uploads all elements from `src` into the GPU buffer at element offset `first`.
+    pub fn upload_range(self, first: Int, src: Buffer<T>) -> Result<Null, StdError> {
+        assert_prism_flat<T>()
+        if self.closed.load() { return Err(StdError.other("GpuBuffer is closed")) }
+        if first < 0 {
+            return Err(StdError.new(ErrorKind.InvalidData, "upload_range negative element offset (${first})"))
+        }
+        let elem_sz = @size_of(T)
+        let offset_bytes = first * elem_sz
+        let bytes = src.len() * elem_sz
+        if (offset_bytes % 4) != 0 || (bytes % 4) != 0 {
+            return Err(StdError.new(ErrorKind.InvalidData, "upload_range byte offset (${offset_bytes}) and size (${bytes}) must be multiples of 4"))
+        }
+        if offset_bytes + bytes > self.byte_size {
+            return Err(StdError.new(ErrorKind.InvalidData, "upload_range (${offset_bytes}..${offset_bytes + bytes}) exceeds buffer size (${self.byte_size} bytes)"))
+        }
+        if bytes == 0 { return Ok(null) }
+        let rc = prism_buffer_write(self.dev_handle, self.handle, offset_bytes, src.as_ptr().cast<UInt8>(), bytes)
+        if rc < 0 { return Err(last_error("prism_buffer_write failed")) }
+        return Ok(null)
+    }
+
+    /// Uploads elements from `[T]` into the GPU buffer at element offset `first`.
+    pub fn upload_array_range(self, first: Int, src: [T]) -> Result<Null, StdError> {
+        assert_prism_flat<T>()
+        let tmp = Buffer<T>.from_array(src)
+        let res = self.upload_range(first, tmp)
+        let _ = tmp.close()
+        return res
+    }
+
+    /// Uploads all elements from `src` into the GPU buffer at element offset `0`.
+    pub fn upload_buffer(self, src: Buffer<T>) -> Result<Null, StdError> {
+        assert_prism_flat<T>()
+        if self.closed.load() { return Err(StdError.other("GpuBuffer is closed")) }
+        let elem_sz = @size_of(T)
+        let bytes = src.len() * elem_sz
+        if bytes > self.byte_size {
+            return Err(StdError.other("upload size (${bytes} bytes) exceeds buffer size (${self.byte_size} bytes)"))
+        }
+        if bytes == 0 { return Ok(null) }
+        let rc = prism_buffer_write(self.dev_handle, self.handle, 0, src.as_ptr().cast<UInt8>(), bytes)
+        if rc < 0 { return Err(last_error("prism_buffer_write failed")) }
+        return Ok(null)
+    }
+
+    /// Uploads elements from `[T]` into the GPU buffer.
+    pub fn upload_array(self, src: [T]) -> Result<Null, StdError> {
+        assert_prism_flat<T>()
+        let tmp = Buffer<T>.from_array(src)
+        let res = self.upload_buffer(tmp)
+        let _ = tmp.close()
+        return res
+    }
+
+    /// Uploads a single value `T` into the GPU buffer (e.g. a uniform struct).
+    pub fn upload_value(self, value: T) -> Result<Null, StdError> {
+        return self.upload_array([value])
+    }
+
+    /// Downloads all elements from the GPU buffer into `dst`.
+    pub fn download_buffer(self, var dst: Buffer<T>) -> Result<Null, StdError> {
+        assert_prism_flat<T>()
+        if self.closed.load() { return Err(StdError.other("GpuBuffer is closed")) }
+        let elem_sz = @size_of(T)
+        let bytes = dst.len() * elem_sz
+        if bytes > self.byte_size {
+            return Err(StdError.other("download size (${bytes} bytes) exceeds buffer size (${self.byte_size} bytes)"))
+        }
+        if bytes == 0 { return Ok(null) }
+        let rc = prism_buffer_read(self.dev_handle, self.handle, 0, dst.as_ptr().cast<UInt8>(), bytes)
+        if rc < 0 { return Err(last_error("prism_buffer_read failed")) }
+        return Ok(null)
+    }
+
+    /// Downloads the entire GPU buffer into a newly allocated `[T]`.
+    pub fn to_array(self) -> Result<[T], StdError> {
+        assert_prism_flat<T>()
+        if self.count == 0 {
+            return Ok([])
+        }
+        var tmp = Buffer<T>.alloc(self.count)
+        match self.download_buffer(tmp) {
+            Err(e) => {
+                let _ = tmp.close()
+                return Err(e)
+            }
+            Ok(_) => {}
+        }
+        let p = tmp.as_ptr()
+        var out: [T] = [p[0]; self.count]
+        var i = 1
+        while i < self.count {
+            out[i] = p[i]
+            i += 1
+        }
+        let _ = tmp.close()
+        return Ok(out)
+    }
+
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            if self.handle != 0 {
+                let _ = prism_buffer_free(self.handle)
+            }
+        }
+        return Ok(null)
+    }
+}

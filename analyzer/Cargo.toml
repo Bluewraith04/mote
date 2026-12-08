@@ -1,0 +1,15 @@
+[package]
+name = "mote-analyzer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "mote_analyzer"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+mote-base = { workspace = true }
+mote-syntax = { workspace = true }
+mote-semantics = { workspace = true }
+mote-packages = { workspace = true }

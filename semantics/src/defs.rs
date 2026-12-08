@@ -174,6 +174,7 @@ pub struct Field {
 #[derive(Default)]
 pub struct Record {
     pub is_class: bool,
+    pub repr_c: bool,
     pub generics: Vec<GenericParam>,
     pub fields: Vec<Field>,
     pub methods: Vec<DefId>,

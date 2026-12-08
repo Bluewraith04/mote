@@ -39,7 +39,7 @@ fn flat(program: &Program, ty: TyId, env: &[GenericArg], open: &mut Vec<(mote_se
             open.pop();
             answer
         }
-        TyKind::Infer(_) | TyKind::Function(_) | TyKind::Array(_) | TyKind::Any | TyKind::Error => false,
+        TyKind::Infer(_) | TyKind::Function(_) | TyKind::Array(_) | TyKind::Any | TyKind::TraitObj { .. } | TyKind::Error => false,
     }
 }
 

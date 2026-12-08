@@ -19,7 +19,11 @@ test "or and or_else take the other on Err"
 passed
 test "a question mark returns the Err"
 passed
-test "an Error has a kind and a message"
+test "an StdError has a kind and a message"
 passed
 test "context puts a prefix on the message"
+passed
+test "ok and err turn a Result into an optional"
+passed
+test "expect returns the value and map_err changes the error"
 passed

@@ -3,7 +3,7 @@ import { FileKind, Metadata, failure, metadata_of } from ._support
 import fs_stat from ._lib
 
 /// The metadata of a path, looking through a symbolic link.
-pub fn metadata(path: String) -> Result<Metadata, Error> {
+pub fn metadata(path: String) -> Result<Metadata, StdError> {
     let fields: [Int] = [0; 4]
     let code = fs_stat(path, fields, 1)
     if code < 0 { return Err(failure(code, path)) }
@@ -11,7 +11,7 @@ pub fn metadata(path: String) -> Result<Metadata, Error> {
 }
 
 /// The metadata of a path itself: a symbolic link is described, not followed.
-pub fn link_metadata(path: String) -> Result<Metadata, Error> {
+pub fn link_metadata(path: String) -> Result<Metadata, StdError> {
     let fields: [Int] = [0; 4]
     let code = fs_stat(path, fields, 0)
     if code < 0 { return Err(failure(code, path)) }

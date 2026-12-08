@@ -1,0 +1,200 @@
+# Mote
+
+> Mote 0.2.2 — statically typed, Cranelift-compiled (JIT + AOT) language with a non-moving Immix GC, work-stealing vthreads, monomorphized generics, `comptime` reflection, zero-copy views, and C-ABI FFI. Targets Linux and Windows `x86_64`.
+
+`llms-full.txt` is this file followed by every chapter of the book; regenerate it with `tools/llms-full.sh`.
+
+## Critical Rules & Common Mistakes
+
+- **`var` vs deep `let`**: Never write `mut` or `&mut`. Bindings default to `let`, which is **deeply immutable** across structs, classes, `List`, `Map`, `Set`, and `[T]` (no mutation through a `let` binding, `self` receiver, or non-`var` parameter). Calling a `var self` method, passing to a `var` param, assigning `x.f = v`, `xs[i] = v`, or coercing to `MutSpan<T>` requires a `var` path (root `var` + `var` intermediate fields). Note: `with name = expr` binds an immutable `let name`; inside the `with` block write `var b = name` to call `var self` methods.
+- **Struct/class/enum syntax**: Fields and methods are separated strictly by **newlines**, never commas (`struct Point {\n x: Float\n y: Float\n}`). Mote has **no `impl` blocks** and **no inheritance** — put methods inside the `struct`/`class`/`enum` body or use `extend Type { ... }`. Never use `::` (use `.`), `'c'` char literals, raw strings `r"..."`, `try`/`catch`, or standalone `{ ... }` blocks inside functions.
+- **Explicit `return` & statement endings**: Every non-`Null` function and block lambda (`|x: Int| -> Int { return x + 1 }`) must explicitly `return` on all paths (no implicit trailing-expression return). Semicolons are optional. `return` and `break` greedily parse an expression after them across newlines unless followed directly by `}` — keep bare `return`/`break` at block end. Leading `.` or `?.` continues across newlines for chained calls.
+- **`struct` vs `class` vs `enum`**:
+  - `struct` is inline value-copied (`==` compares fields); forbids `List`, `Map`, `Set`, `[T]`, `var`-field classes, and recursive self-inclusion.
+  - `class` is heap reference-aliased (`==` compares object identity unless `__eq__` is defined); allows collections, `var` fields, and recursion.
+  - `enum` supports unit, tuple, and struct variants (`Shape.Circle(1.0)`); `var self` methods are forbidden. C-style integer unit enums cast with `e as Int`.
+- **Module visibility**: Top-level items, fields, and methods default to private (`pub` exports). Cross-module callers can read `pub` fields and call `pub` methods, can **never** directly assign `obj.field = v`, and cannot use struct literal `Type { ... }` if any field is private (provide `pub fn new(...)`). `import` is private; use `pub import` to re-export.
+- **Numbers & operators**: Default `Int` is `Int64`; `Float` is `Float64`. **Zero implicit numeric conversion** (`1 + 2.0` fails; use `x as Float`, `0u32`, `1.5f32`, `Int32`, `Float32`, `UInt8`, etc.). Arithmetic `+ - * / %` and shifts `<< >>` fault on overflow/divide-by-zero/bad shift (use `.wrapping_*`, `.checked_*`, `.saturating_*`). Bitwise `& | ^` bind **looser** than `==`/`<` (write `(n & 1) == 0`). Parenthesize unions inside lambdas, optionals, and type patterns (`|x: (Int | String)|`, `(Int | String)?`).
+- **Dunder overloading**: Custom types overload operators via methods (`__add__`/`__radd__`, `__sub__`/`__mul__`/`__div__`/`__rem__`, `__neg__`/`__not__`/`__bit_not__`, `__eq__`/`__ne__`, `__lt__`/`__le__`/`__gt__`/`__ge__`, `__iadd__`..`__ishr__`, `__getitem__`, `__setitem__`, `__slice__`). Implementing `trait Eq`'s `eq` does not change `==`/`!=`. Only static `T.from(...)` allows parameter overloading.
+- **Strings & collections**:
+  - `String` is immutable UTF-8; `s[0]` is a compile error (use `s.byte_at(i)`, `s[a..b]` -> `StrView`, `${expr}` interpolation).
+  - `[1, 2, 3]` infers `List<Int>`; empty `[]` needs a type annotation. `[T]` is a fixed-length heap array (`[0.0; n]`); `[T; N]` is an inline value array (`const` `N`).
+  - `Map<K: Key, V>` and `Set<T: Key>` forbid `Float`, `Float32`, `List`, `[T]`, `Map`, `Set` as keys; `m[k]` faults if absent (use `.get_opt(k)` / `.get_or(k, def)` / `.contains_key(k)`). Iterate `.keys()`, `.values()`, or `.items()`, never the map/set directly.
+- **Zero-copy view coercions**: `String -> StrView`; `[T]`, `List<T>`, `Buffer<T>`, `MutSpan<T>` -> `Span<T>`; writable `var` containers -> `MutSpan<T>` (`[T; N]` does not coerce implicitly; call `.to_array()`).
+- **Optionals, flow narrowing & `match`**: `T?` is `Option<T>` (`Some(v)` / `None` / `null`). `if x != null` and `if x is T` narrow `let` bindings and parameters only — **never** `var` locals or fields (bind `let v = obj.field` or use `if let Some(v) = obj.field`). `?` propagates `Option` or `Result`; `!` faults on `None`/`Err`; `??` coalesces; `?.` chains. `match` must be exhaustive, uses `pattern => body` without commas, and disallows `Float` patterns.
+- **Generics, traits & `comptime`**: Monomorphized `<T: Trait, const N: Int>`. Traits allow default methods (including `std.reflect`-based derived `Display`, `Debug`, `Clone`) listed nominally `struct S: (Display, Debug)` or satisfied structurally by signature matching on bounds. Inside `comptime if`, `comptime for f in @fields(T)`, `@variants(T)`, `@type_info(T)`, `@size_of(T)`, `@align_of(T)`, `@is_flat(T)`, `@has_field(T, "f")`, `@FieldType(T, "f")`, `@field(v, "f")`, `@set_field(v, "f", x)`, `@compile_error(msg)`.
+- **Concurrency & off-heap memory**: `spawn` / `scope` / `Channel<T>` (non-optional `T`) / `Mutex<T>` / `Once<T>` / `AtomicInt` / `AtomicBool`. `Send` rejects `var` captures, `List`, `Map`, `Set`, `Buffer`, `Pointer`, `var` classes. `Sender`/`Receiver` move when captured into `spawn` (call `.clone()` before loop spawns). `Mutex.lock(|var v| ...)` forbids parking operations. `std.mem.Buffer<T>`, `std.mem.Scratch` and `Pointer<T>` require `@is_flat(T)`. `std.thread` starts OS threads (`start`, `scoped`, `is_main`). `dyn Trait` is a run-time dispatched trait object (`List<dyn Shape>`, `x is Circle`); use `dyn (Trait + Send)` across tasks. `std.simd` has `F32x4`, `F64x2`, `I32x4`, `I64x2`, `I16x8`, `I8x16`.
+- **Imports, `mote.toml`, prelude & CLI**: Prefer path-first imports (`import args.Args`, `import std.array.{ zeros, arange }`, `import .local`, `import ..up`, `import mod.*`). Standard library modules (`archive`, `args`, `base64`, `compress`, `crypto`, `date`, `env`, `fs`, `json`, `log`, `net`, `pane`, `path`, `prism`, `process`, `random`, `regex`, `signal`, `sqlite`, `term`, `tile`, `toml`, `uuid`, `yaml`) require no dependency in `mote.toml`. Subdirectory modules use a sibling `<dir>.mote` (no `mod.mote`); `_` prefix is package-private. Prelude exports primitives, `Option`/`Some`/`None`, `Result`/`Ok`/`Err`/`Error`/`ErrorKind`, `List`/`Array`/`Map`/`Set`/`Range`/`Stream`/`Span`/`MutSpan`/`StrView`/`Pointer`, concurrency handles, and `print`/`println`/`eprint`/`eprintln`/`typeof`. `mote.toml` uses `[package]` (`name`, `version`, optional `mote`, `entry`) and `[dependencies]` (`name = "^1.2"` from the package cache, filled by `mote pkg add <archive>` and `mote add <name>`, or `{ path = "..." }`). Built executables pass all `argv[1..]` directly to `std.io.args()`.
+
+## Canonical Idioms
+
+### Package, Imports & Error Handling (`main.mote`)
+
+```mote
+import args.Args
+import { read_string } from fs
+import { parse } from json
+
+fn load_port(path: String) -> Result<Int, StdError> {
+    let text = read_string(path)?
+    let doc = parse(text)?
+    if let Some(p) = doc["port"].as_int() {
+        return Ok(p)
+    }
+    return Err(StdError.new(ErrorKind.InvalidData, "missing port"))
+}
+
+fn main() -> Result<Null, StdError> {
+    let argv = std.io.args()
+    let port = load_port(argv.get_or(0, "config.json"))?
+    println("port=${port}")
+    return Ok(null)
+}
+```
+
+### Structs, Classes, Enums, `extend` & Dunders
+
+```mote
+struct Vec2: (Display, Debug) {
+    pub x: Float32
+    pub y: Float32
+
+    pub fn __add__(self, rhs: Vec2) -> Vec2 {
+        return Vec2 { x: self.x + rhs.x, y: self.y + rhs.y }
+    }
+}
+
+class Counter {
+    var count: Int = 0
+
+    pub fn inc(var self) {
+        self.count += 1
+    }
+
+    pub fn value(self) -> Int {
+        return self.count
+    }
+}
+
+extend Counter {
+    pub fn reset(var self) {
+        self.count = 0
+    }
+}
+```
+
+### `with` Cleanup, `Buffer<T>` & `comptime` Reflection
+
+```mote
+import std.mem.Buffer
+
+fn dump_fields<T>(val: T) {
+    comptime if !@is_flat(T) {
+        @compile_error("expected flat value")
+    }
+    comptime for f in @fields(T) {
+        println("${f.name}: ${@field(val, f.name)}")
+    }
+}
+
+fn fill_floats(n: Int) {
+    with guard = Buffer<Float32>.alloc(n) {
+        var buf = guard
+        let p = buf.as_ptr()
+        for i in 0..n {
+            p[i] = (i as Float32) * 0.5f32
+        }
+    }
+}
+```
+
+### Structured Concurrency & Tests
+
+```mote
+import std.sync.Channel
+import std.test.{ assert, assert_eq }
+
+test "channel fan-in under scope" {
+    let (tx, rx) = Channel<Int>(4)
+    scope {
+        for i in 0..3 {
+            let t = tx.clone()
+            spawn {
+                t.send(i * 10)
+            }
+        }
+    }
+    tx.close()
+    var sum = 0
+    for v in rx {
+        sum += v
+    }
+    assert_eq(sum, 30)
+}
+```
+
+## Full Reference (`docs/` & `llms-full.txt`)
+
+`llms-full.txt` in the repository root bundles every chapter below in order.
+
+### Guide & Language Reference
+- [Getting Started](docs/getting_started.md): Project creation, `mote` subcommands, toolchain workflow, full docs index.
+- [Syntax & Lexical Structure](docs/basics/syntax.md): UTF-8 rules, comments, 36 keywords, implicit statement boundaries, literals, string interpolation.
+- [Types & Numbers](docs/basics/types.md): Primitive/sized numeric types, `as` casts, overflow rules, optionals, unions, `Any`, tuples, function types, variance.
+- [Bindings, Mutability & Globals](docs/basics/bindings.md): Deep `let`, `var` paths, destructuring, compound assignment, global init order.
+- [Operators & Overloading](docs/basics/operators.md): Precedence, equality semantics, `is`, `?`/`!`/`??`/`?.`, indexing/slicing, dunder overloading.
+- [Control Flow & Patterns](docs/basics/control-flow.md): `if`/`match`/`if let`/`while let`, `for`, exhaustiveness, `with` cleanup.
+- [Functions, Lambdas & Generators](docs/basics/functions.md): `var` copy-out params, defaults, named args, variadics, captures, nested `fn`, `Stream<T>` generators.
+- [Structs, Classes, Enums & Extend](docs/basics/data-types.md): Value `struct` vs heap `class`, field visibility, enums, `extend` blocks.
+- [Optionals, Errors & Faults](docs/basics/optionals-errors.md): `T?`, flow narrowing rules, `Result<T, E>`, `?`, `ErrorKind`, runtime faults.
+- [Collections, Views & Strings](docs/basics/collections.md): `[T; N]` vs `[T]` vs `List<T>`, `Span<T>`/`MutSpan<T>`/`StrView`, implicit owner-to-view coercions, `Map`/`Set`/`Bytes`.
+- [Modules, Packages & Tests](docs/basics/modules.md): Directory layout, path-first/name-first imports, `pub`, `mote.toml`, the package cache and `mote.lock`, standard library auto-discovery, `test` blocks.
+- [Generics & Traits](docs/advanced/generics-traits.md): Monomorphization, const generics, traits, structural vs nominal satisfaction, derived traits, `dyn Trait`.
+- [Compile-Time Evaluation & Reflection](docs/advanced/comptime-reflection.md): `const`, `comptime`, `@type_info`, `@fields`, `@variants`, `@field`, `@set_field`, `std.reflect`.
+- [Concurrency & Synchronization](docs/advanced/concurrency.md): Single-threaded fast path, vthreads, `Task<T>`, `scope`, Sendable rules, `Channel`, `Mutex`, `Once`, atomics, `std.thread`.
+- [Memory, GC & Off-Heap Pointers](docs/advanced/memory-pointers.md): Immix GC, safepoints, `@is_flat`, `Pointer<T>`, `std.mem.Buffer<T>`.
+- [FFI, Native Linking & Ports](docs/advanced/ffi.md): `extern`, `@blocking`, static/shared linking, `mote_init_*`, C ABI mapping, `@repr(C)` structs, `extern "C" fn` callbacks, `PortEnd`.
+- [Compiler & Runtime Contract](docs/advanced/contract.md): `@` builtins, runtime intrinsics, effect classes, fault kinds, DWARF/stack traces.
+- [CLI & Toolchain](docs/advanced/cli.md): Every `mote` subcommand, executable argv forwarding, environment variables (`MOTE_OPT`, `MOTE_HOME`, `MOTE_STD`, `MOTE_CORE`).
+
+### Standard Library
+- [Overview](docs/core/index.md): Zero-config standard library module imports and `--std`/`--core` override.
+- [std.prelude](docs/std/prelude.md): Automatic imports available in every module.
+- [std.array](docs/std/array.md): Array constructors (`zeros`, `ones`, `range`, `arange`, `linspace`), reductions, transforms.
+- [std.atomic](docs/std/atomic.md): `AtomicInt` and `AtomicBool`.
+- [std.bytes](docs/std/bytes.md): `Bytes` byte buffer and UTF-8 helpers.
+- [std.collections](docs/std/collections.md): `List`, `Map`, `Set`, `Range`, `Stream`, `Span`, `MutSpan`.
+- [std.error & std.option](docs/std/error-option.md): `Error`, `ErrorKind`, `Option`, `Result`, `fault`.
+- [std.io & std.time](docs/std/io-time.md): `args()`, `read_line()`, `print`, `Duration`, `Instant`, `sleep`.
+- [std.iter](docs/std/iter.md): List combinators and sorting.
+- [std.math & Numbers](docs/std/math-numbers.md): Math functions and checked/wrapping numeric methods.
+- [std.mem & std.types](docs/std/mem.md): `Pointer<T>`, `Buffer<T>` and `Scratch`.
+- [Concurrency & Ports](docs/std/concurrency.md): `Channel`, `Mutex`, `Once`, `Task`, `Port`.
+- [std.reflect](docs/std/reflect-types.md): `TypeInfo`, `FieldInfo`, `VariantInfo`, `show`, `debug_text`, `duplicate`.
+- [std.simd](docs/std/simd.md): 128-bit vector types, lane operations, bulk array functions.
+- [std.string & std.text](docs/std/string.md): `String`, `StrView`, formatting, parsing.
+- [std.test & std.traits](docs/std/test-traits.md): `assert*` helpers and `Display`/`Debug`/`Eq`/`Ord`/`Clone`/`Closeable`/`Key`.
+- [archive](docs/core/archive.md): Tar, TarGz, Zip codecs and pack/extract.
+- [args](docs/core/args.md): Reflection-based CLI parser (`Args`).
+- [base64](docs/core/base64.md): Standard & URL-safe Base64.
+- [compress](docs/core/compress.md): Gzip, Zlib, Deflate codecs.
+- [crypto](docs/core/crypto.md): SHA-2, HMAC, HKDF, hex.
+- [date](docs/core/date.md): `Date`, `TimeOfDay`, `DateTime`.
+- [env](docs/core/env.md): Environment variables and cwd.
+- [fs](docs/core/fs.md): Files, metadata, directories, watchers.
+- [json](docs/core/json.md): JSON parser, DOM, reflection codec.
+- [log](docs/core/log.md): Structured leveled logger.
+- [net](docs/core/net.md): TCP/UDP, TLS 1.2/1.3, WebSockets, HTTP/1.1.
+- [pane](docs/core/pane.md): Desktop GUI layout, windows, native file dialogs.
+- [path](docs/core/path.md): POSIX-style path helpers.
+- [prism](docs/core/prism.md): WebGPU (`wgpu`) compute & rendering — typed WGSL builder, auto-layout pipelines, comptime vertex reflection, textures/depth/MRT/MSAA, and `pane` swapchain surfaces.
+- [process](docs/core/process.md): Child processes and stdio pipes.
+- [random](docs/core/random.md): OS CSPRNG and `Random`.
+- [regex](docs/core/regex.md): Regex compilation and matching.
+- [signal](docs/core/signal.md): OS signals.
+- [sqlite](docs/core/sqlite.md): SQLite client and reflection row decoding.
+- [term](docs/core/term.md): Raw terminal, ANSI styles, PTYs.
+- [tile](docs/core/tile.md): Declarative TUI layouts.
+- [toml](docs/core/toml.md): TOML parser/serializer.
+- [uuid](docs/core/uuid.md): UUID v4/v7.
+- [yaml](docs/core/yaml.md): YAML parser/serializer.

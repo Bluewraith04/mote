@@ -17,6 +17,8 @@ pub use blocks::{BlockId, Hole, LineMap, Marks, ObjectMap, Pool, BLOCK_SIZE, CHU
 pub use heap::{Collection, Config, Finalizer, Full, Heap, OutOfMemory, LARGE_THRESHOLD};
 pub use mark::{Marker, Roots};
 pub use object::Object;
-pub use stats::{Census, Stats};
+#[cfg(test)]
+pub use stats::Census;
+pub use stats::Stats;
 pub use sys::SysError;
 pub use world::{Mutator, World};

@@ -1,0 +1,210 @@
+// Directory and file polling watcher delivering debounced WatchEvent values over a Channel.
+import sort from std.iter
+import join from std.string
+import { Channel } from std.sync
+import sleep from std.task
+import Closeable from std.traits
+import list from .dir
+import { exists, link_metadata } from .metadata
+
+/// Kind of filesystem change detected by `Watcher`.
+pub enum WatchKind {
+    Created
+    Modified
+    Removed
+}
+
+/// Event emitted when a watched file or symlink is created, modified, or removed.
+pub struct WatchEvent {
+    pub kind: WatchKind
+    pub path: String
+}
+
+struct FileStamp {
+    kind_code: Int
+    size: Int
+    modified: Int
+}
+
+fn normalize_watch_path(raw: String) -> String {
+    var s = join(raw.split("\\"), "/")
+    while s.len() > 1 && s.ends_with("/") {
+        s = s.slice(0, s.len() - 1).to_string()
+    }
+    return s
+}
+
+fn is_ignored_name(name: String, ignore: [String]) -> Bool {
+    for pattern in ignore {
+        if name == pattern { return true }
+    }
+    return false
+}
+
+fn join_child(parent: String, name: String) -> String {
+    if parent == "/" { return "/" + name }
+    return parent + "/" + name
+}
+
+fn scan_path(path: String, ignore: [String], var stamps: Map<String, FileStamp>) {
+    match link_metadata(path) {
+        Ok(meta) => {
+            if meta.is_dir() {
+                match list(path) {
+                    Ok(entries) => {
+                        for name in entries {
+                            if is_ignored_name(name, ignore) { continue }
+                            scan_path(join_child(path, name), ignore, stamps)
+                        }
+                    }
+                    Err(_) => {}
+                }
+            } else {
+                let code = match meta.kind {
+                    File => 1
+                    Directory => 2
+                    Symlink => 3
+                    Other => 4
+                }
+                stamps.set(path, FileStamp { kind_code: code, size: meta.size, modified: meta.modified })
+            }
+        }
+        Err(_) => {}
+    }
+}
+
+fn scan_all(roots: [String], ignore: [String]) -> Map<String, FileStamp> {
+    var stamps: Map<String, FileStamp> = {}
+    for root in roots {
+        scan_path(root, ignore, stamps)
+    }
+    return stamps
+}
+
+fn diff_snapshots(
+    prev: Map<String, FileStamp>,
+    curr: Map<String, FileStamp>,
+    var pending: Map<String, WatchKind>
+) -> Bool {
+    var changed = false
+    for p in curr.keys() {
+        let now = curr.get(p)
+        if !prev.contains_key(p) {
+            changed = true
+            if pending.contains_key(p) && pending.get(p) == WatchKind.Removed {
+                pending.set(p, WatchKind.Modified)
+            } else {
+                pending.set(p, WatchKind.Created)
+            }
+        } else {
+            let old = prev.get(p)
+            if now.kind_code != old.kind_code || now.size != old.size || now.modified != old.modified {
+                changed = true
+                if !pending.contains_key(p) || pending.get(p) != WatchKind.Created {
+                    pending.set(p, WatchKind.Modified)
+                }
+            }
+        }
+    }
+    for p in prev.keys() {
+        if !curr.contains_key(p) {
+            changed = true
+            if pending.contains_key(p) && pending.get(p) == WatchKind.Created {
+                pending.remove(p)
+            } else {
+                pending.set(p, WatchKind.Removed)
+            }
+        }
+    }
+    return changed
+}
+
+/// Polls files/directories and delivers debounced `WatchEvent` items on a `Receiver`.
+pub class Watcher: (Closeable) {
+    rx: Receiver<WatchEvent>
+    running: AtomicBool
+    worker: Task<Int>
+
+    /// Starts watching `roots`, ignoring entry basenames listed in `ignore`.
+    pub fn start(
+        roots: List<String>,
+        ignore: List<String> = [".git", "target"],
+        interval_ms: Int = 200,
+        debounce_ms: Int = 100
+    ) -> Result<Watcher, StdError> {
+        if roots.is_empty() {
+            return Err(StdError.new(ErrorKind.InvalidData, "watch: roots cannot be empty"))
+        }
+        var norm_roots: List<String> = []
+        for raw in roots {
+            let r = normalize_watch_path(raw)
+            if !exists(r) {
+                return Err(StdError.new(ErrorKind.NotFound, "${r}: no such file or directory"))
+            }
+            norm_roots.push(r)
+        }
+        let root_arr = norm_roots.to_array()
+        let ignore_arr = ignore.to_array()
+        let step_ms = if interval_ms < 10 { 10 } else { interval_ms }
+        let quiet_limit = if debounce_ms < 0 { 0 } else { debounce_ms }
+
+        let (tx, rx) = Channel<WatchEvent>(256)
+        let (ready_tx, ready_rx) = Channel<Bool>(1)
+        let running = AtomicBool.new(true)
+
+        let worker = spawn {
+            var prev = scan_all(root_arr, ignore_arr)
+            ready_tx.send(true)
+            ready_tx.close()
+
+            var pending: Map<String, WatchKind> = {}
+            var quiet_ms = 0
+
+            while running.load() {
+                sleep(step_ms)
+                if !running.load() { break }
+
+                let curr = scan_all(root_arr, ignore_arr)
+                let had_change = diff_snapshots(prev, curr, pending)
+                prev = curr
+
+                if had_change {
+                    quiet_ms = 0
+                } else if !pending.is_empty() {
+                    quiet_ms += step_ms
+                }
+
+                if !pending.is_empty() && (quiet_limit == 0 || quiet_ms >= quiet_limit) {
+                    let ordered = sort(pending.keys())
+                    for p in ordered {
+                        let ev = WatchEvent { kind: pending.get(p), path: p }
+                        let _ = tx.try_send(ev)
+                    }
+                    pending.clear()
+                    quiet_ms = 0
+                }
+            }
+            tx.close()
+            return 0
+        }
+
+        let _ = ready_rx.recv()
+        return Ok(Watcher { rx: rx, running: running, worker: worker })
+    }
+
+    /// Channel receiver delivering debounced `WatchEvent` notifications.
+    pub fn events(self) -> Receiver<WatchEvent> { return self.rx }
+
+    /// Blocks until the next `WatchEvent`, or returns `null` after `close()`.
+    pub fn next(self) -> WatchEvent? { return self.rx.recv() }
+
+    /// Stops the background watcher task and closes the event stream.
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.running.swap(false) {
+            return Err(StdError.new(ErrorKind.Other, "watch: already closed"))
+        }
+        self.rx.close()
+        let _ = self.worker.await()
+        return Ok(null)
+    }
+}

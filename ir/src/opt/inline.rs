@@ -138,16 +138,22 @@ fn references(module: &Module, retired: &HashSet<FuncId>) -> (Vec<usize>, Vec<us
 /// The most instructions a caller may grow to from non-single-call inlining.
 const CALLER_LIMIT: usize = 1500;
 
+/// The most a single-call callee weighs and is still inlined.
+const SINGLE_LIMIT: usize = 128;
+
 /// Where the first call to inline in the block is, and whether the callee has no other caller.
-fn find(module: &Module, caller: FuncId, caller_size: usize, block: BlockId, calls: &[usize], others: &[usize], dunders: &[bool]) -> Option<(usize, FuncId, bool)> {
+#[allow(clippy::too_many_arguments)]
+fn find(module: &Module, caller: FuncId, caller_size: usize, block: BlockId, calls: &[usize], others: &[usize], dunders: &[bool], sizes: &[usize], can_inline: &[bool]) -> Option<(usize, FuncId, bool)> {
     module.functions[caller].blocks[block].insts.iter().enumerate().find_map(|(at, inst)| {
         let Op::Call { callee: Callee::Function(callee), args, .. } = &inst.op else { return None };
         let target = &module.functions[*callee];
-        let single = calls[callee.index()] == 1 && others[callee.index()] == 0;
-        let small_enough = caller_size <= CALLER_LIMIT && (size(target) <= SMALL || (dunders[callee.index()] && size(target) <= DUNDER));
+        let target_size = sizes[callee.index()];
+        let single = calls[callee.index()] == 1 && others[callee.index()] == 0 && target_size <= SINGLE_LIMIT && caller_size + target_size <= CALLER_LIMIT;
+        let tiny = target_size <= CALL;
+        let small_enough = tiny || (caller_size + target_size <= CALLER_LIMIT && (target_size <= SMALL || (dunders[callee.index()] && target_size <= DUNDER)));
         let fits = *callee != caller
             && args.len() == target.params.len()
-            && inlinable(*callee, target)
+            && can_inline[callee.index()]
             && (single || small_enough);
         fits.then_some((at, *callee, single))
     })
@@ -220,20 +226,24 @@ pub(super) fn run(module: &mut Module, program: &Program, interner: &Interner) -
     let mut changed = false;
     for _ in 0..ROUNDS {
         let (calls, others) = references(module, &retired);
+        let mut sizes: Vec<usize> = module.functions.iter().map(|(_, function)| size(function)).collect();
+        let mut can_inline: Vec<bool> = module.functions.iter().map(|(id, function)| inlinable(id, function)).collect();
         let callers: Vec<FuncId> = module.functions.iter().map(|(id, _)| id).collect();
         let mut round = false;
         for caller in callers {
             if retired.contains(&caller) {
                 continue;
             }
-            let mut caller_size = size(&module.functions[caller]);
+            let mut caller_size = sizes[caller.index()];
             let mut work: Vec<BlockId> = module.functions[caller].blocks.iter().map(|(id, _)| id).collect();
             while let Some(block) = work.pop() {
-                let Some((at, callee, single)) = find(module, caller, caller_size, block, &calls, &others, &dunders) else { continue };
-                let added = size(&module.functions[callee]);
+                let Some((at, callee, single)) = find(module, caller, caller_size, block, &calls, &others, &dunders, &sizes, &can_inline) else { continue };
+                let added = sizes[callee.index()];
                 let copy = template(&module.functions[callee]);
                 work.push(splice(&mut module.functions[caller], block, at, &copy, &[]));
                 caller_size += added;
+                sizes[caller.index()] = caller_size;
+                can_inline[caller.index()] = inlinable(caller, &module.functions[caller]);
                 if single {
                     retired.insert(callee);
                 }

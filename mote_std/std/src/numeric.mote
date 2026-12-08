@@ -31,3 +31,7 @@ pub fn overflowing_shl<T>(a: T, n: Int) -> (T, Bool) { return @__num_overflowing
 pub fn overflowing_shr<T>(a: T, n: Int) -> (T, Bool) { return @__num_overflowing_shr(a, n) }
 
 pub fn float_to_int(x: Float) -> Int { return @__float_to_int(x) }
+
+pub fn trailing_zeros<T>(a: T) -> Int { return @__num_ctz(a) }
+pub fn leading_zeros<T>(a: T) -> Int { return @__num_clz(a) }
+pub fn count_ones<T>(a: T) -> Int { return @__num_popcnt(a) }

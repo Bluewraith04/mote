@@ -57,22 +57,14 @@ pub struct VariantInfo {
 }
 
 fn strip_generics(name: String) -> String {
-    var cur = match name.find("<") {
+    let cur = match name.find("<") {
         Some(i) => name.slice(0, i)
         None => name.view()
     }
-    var running = true
-    while running {
-        match cur.find(".") {
-            Some(dot) => {
-                cur = cur.slice(dot + 1, cur.len())
-            }
-            None => {
-                running = false
-            }
-        }
+    return match cur.rfind(".") {
+        Some(dot) => cur.slice(dot + 1, cur.len()).to_string()
+        None => cur.to_string()
     }
-    return cur.to_string()
 }
 
 fn quote_string(s: String) -> String {

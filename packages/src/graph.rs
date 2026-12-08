@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use mote_base::{Diagnostic, DiagnosticSink, Interner, SourceMap};
-use mote_semantics::{Input, ModuleInput};
-use mote_syntax::{lex, parse, Import, ItemKind, ModulePath, PathPrefix};
+use mote_semantics::{ImportTarget, Input, ModuleInput};
+use mote_syntax::{lex, parse, Ident, Import, ItemKind, PathPrefix};
 
 use crate::package::{Packages, SourceFile};
 
@@ -45,16 +45,16 @@ struct Place {
 /// A module by its package, whether it is under `tests/`, and its path below `src/` or `tests/`.
 type Keys = HashMap<(usize, bool, Vec<String>), usize>;
 
-fn written(path: &ModulePath, interner: &Interner) -> String {
+fn written_parts(prefix: &[PathPrefix], segments: &[Ident], interner: &Interner) -> String {
     let mut text = String::new();
-    for prefix in &path.prefix {
-        text.push_str(match prefix {
+    for p in prefix {
+        text.push_str(match p {
             PathPrefix::Dot => ".",
             PathPrefix::DotDot => "..",
             PathPrefix::Super => "super.",
         });
     }
-    let names: Vec<&str> = path.segments.iter().map(|segment| interner.resolve(segment.name)).collect();
+    let names: Vec<&str> = segments.iter().map(|segment| interner.resolve(segment.name)).collect();
     text + &names.join(".")
 }
 
@@ -102,11 +102,16 @@ struct Resolver<'a> {
     interner: &'a Interner,
 }
 
+enum TargetError {
+    Hard(String),
+    Missing(String),
+}
+
 impl Resolver<'_> {
-    /// The module the import names from the module at `from`, or why there is none.
-    fn target(&self, from: &Place, path: &ModulePath) -> Result<usize, String> {
-        let names: Vec<String> = path.segments.iter().map(|segment| self.interner.resolve(segment.name).to_string()).collect();
-        if path.prefix.is_empty() {
+    /// The module these prefix/segment parts name from `from`, distinguishing missing packages/privacy from missing modules.
+    fn target_segments(&self, from: &Place, prefix: &[PathPrefix], segments: &[Ident]) -> Result<usize, TargetError> {
+        let names: Vec<String> = segments.iter().map(|segment| self.interner.resolve(segment.name).to_string()).collect();
+        if prefix.is_empty() {
             let first = &names[0];
             let package = if first == "std" {
                 0
@@ -115,21 +120,30 @@ impl Resolver<'_> {
             } else {
                 match self.packages.links[from.package].get(first) {
                     Some(&package) => package,
-                    None => return Err(format!("no package `{first}`")),
+                    None => return Err(TargetError::Hard(format!("no package `{first}`"))),
                 }
             };
             if package != from.package && names[1..].iter().any(|name| name.starts_with('_')) {
-                return Err(format!("`{}` is private to `{first}`", names.join(".")));
+                return Err(TargetError::Hard(format!("`{}` is private to `{first}`", names.join("."))));
             }
-            return self.keys.get(&(package, false, names[1..].to_vec())).copied().ok_or_else(|| if names.len() == 1 { format!("`{first}` has no src/lib.mote") } else { format!("no module `{}`", names.join(".")) });
+            return self.keys.get(&(package, false, names[1..].to_vec())).copied().ok_or_else(|| {
+                TargetError::Missing(if names.len() == 1 {
+                    format!("`{first}` has no src/lib.mote")
+                } else {
+                    format!("no module `{}`", names.join("."))
+                })
+            });
         }
-        let ups = path.prefix.iter().filter(|prefix| !matches!(prefix, PathPrefix::Dot)).count();
+        let ups = prefix.iter().filter(|p| !matches!(p, PathPrefix::Dot)).count();
         if ups > from.dir.len() {
-            return Err(format!("`{}` is above the package", written(path, self.interner)));
+            return Err(TargetError::Hard(format!("`{}` is above the package", written_parts(prefix, segments, self.interner))));
         }
         let mut key = from.dir[..from.dir.len() - ups].to_vec();
         key.extend(names);
-        self.keys.get(&(from.package, from.tests, key)).copied().ok_or_else(|| format!("no module `{}`", written(path, self.interner)))
+        self.keys
+            .get(&(from.package, from.tests, key))
+            .copied()
+            .ok_or_else(|| TargetError::Missing(format!("no module `{}`", written_parts(prefix, segments, self.interner))))
     }
 }
 
@@ -170,16 +184,36 @@ pub fn build(packages: &Packages, with_tests: bool) -> Graph {
     for (at, module) in modules.iter().enumerate() {
         let mut imports = HashMap::new();
         for &item in &module.ast.root {
-            let path = match &module.ast[item].kind {
-                ItemKind::Import(Import::Module { path, .. }) => path,
-                ItemKind::Import(Import::Names { from, .. } | Import::Glob { from }) => from,
+            match &module.ast[item].kind {
+                ItemKind::Import(Import::Module { path, .. }) => match resolver.target_segments(&places[at], &path.prefix, &path.segments) {
+                    Err(TargetError::Hard(message)) => sink.emit(Diagnostic::error(message, path.span)),
+                    full_res => {
+                        let full = full_res.as_ref().ok().copied();
+                        let mut parent = None;
+                        for k in (1..path.segments.len()).rev() {
+                            if let Ok(p_idx) = resolver.target_segments(&places[at], &path.prefix, &path.segments[..k]) {
+                                if full.is_some() && p_idx == at {
+                                    continue;
+                                }
+                                parent = Some((p_idx, k));
+                                break;
+                            }
+                        }
+                        if full.is_none() && parent.is_none() {
+                            let Err(TargetError::Missing(message)) = full_res else { unreachable!() };
+                            sink.emit(Diagnostic::error(message, path.span));
+                        } else {
+                            imports.insert(item, ImportTarget { module: full, parent });
+                        }
+                    }
+                },
+                ItemKind::Import(Import::Names { from, .. } | Import::Glob { from }) => match resolver.target_segments(&places[at], &from.prefix, &from.segments) {
+                    Ok(target) => {
+                        imports.insert(item, ImportTarget::module(target));
+                    }
+                    Err(TargetError::Hard(message) | TargetError::Missing(message)) => sink.emit(Diagnostic::error(message, from.span)),
+                },
                 _ => continue,
-            };
-            match resolver.target(&places[at], path) {
-                Ok(target) => {
-                    imports.insert(item, target);
-                }
-                Err(message) => sink.emit(Diagnostic::error(message, path.span)),
             }
         }
         found.push(imports);
@@ -218,7 +252,7 @@ mod tests {
     /// The module each root import item of `module` leads to, as dotted paths in source order.
     fn leads_to(graph: &Graph, module: usize) -> Vec<String> {
         let input = &graph.input.modules[module];
-        input.ast.root.iter().filter_map(|item| input.imports.get(item)).map(|&target| path_of(graph, target)).collect()
+        input.ast.root.iter().filter_map(|item| input.imports.get(item)).filter_map(|target| target.module.or(target.parent.map(|(p, _)| p))).map(|target| path_of(graph, target)).collect()
     }
 
     #[test]
@@ -278,12 +312,46 @@ mod tests {
 
     #[test]
     fn graph_a_missing_module_is_an_error_at_the_import() {
-        let graph = build_of(pkg("app", &[], &[("main.mote", "import .util\n\nimport .nope\nimport std.nope\nimport ..up\n"), ("util.mote", "")]), Vec::new());
+        let graph = build_of(pkg("app", &[], &[("main.mote", "import .util\n\nimport .nope\nimport std.nope.*\nimport ..up\n"), ("util.mote", "")]), Vec::new());
         assert_eq!(texts(&graph), ["no module `.nope`", "no module `std.nope`", "`..up` is above the package"]);
         let first = graph.sink.iter().next().unwrap();
         let at = graph.map.lookup(first.span.start).unwrap();
         assert_eq!((graph.map.file(at.file).name.as_str(), at.line), ("app/src/main.mote", 3));
         assert_eq!(graph.map.snippet(first.span), Some(".nope"));
+    }
+
+    #[test]
+    fn graph_resolves_path_first_single_item_imports_and_disambiguates_exports() {
+        let app = pkg("app", &["args"], &[("main.mote", "import args.Args\nimport args.parse\nimport std.string.len\nfn main() {\n  let _ = len\n  let _ = parse()\n}\n")]);
+        let args = pkg(
+            "args",
+            &[],
+            &[
+                ("lib.mote", "pub import parse from .parse\npub import Args from .record\n"),
+                ("parse.mote", "pub fn parse() -> Int { return 1 }\n"),
+                ("record.mote", "pub trait Args {}\n"),
+            ],
+        );
+        let graph = build_of(app, vec![args]);
+        assert_eq!(texts(&graph), Vec::<String>::new());
+        let Graph { input, mut interner, mut sink, .. } = graph;
+        let program = resolve(input, &mut interner, &mut sink);
+        let errors: Vec<String> = sink.iter().filter(|d| d.severity == Severity::Error).map(|d| d.message.clone()).collect();
+        assert_eq!(errors, Vec::<String>::new());
+        let main_mod = program.modules.iter().find(|(_, m)| m.path.last().is_some_and(|&s| interner.resolve(s) == "main")).unwrap().0;
+        let parse_sym = interner.intern("parse");
+        let args_sym = interner.intern("Args");
+        let len_sym = interner.intern("len");
+        assert!(matches!(program.modules[main_mod].scope.get(&parse_sym), Some(mote_semantics::Resolved::Def(_))));
+        assert!(matches!(program.modules[main_mod].scope.get(&args_sym), Some(mote_semantics::Resolved::Def(_))));
+        assert!(matches!(program.modules[main_mod].scope.get(&len_sym), Some(mote_semantics::Resolved::Def(_))));
+
+        let missing = build_of(pkg("app", &[], &[("main.mote", "import std.nope\n")]), Vec::new());
+        assert_eq!(texts(&missing), Vec::<String>::new());
+        let Graph { input, mut interner, mut sink, .. } = missing;
+        let _program = resolve(input, &mut interner, &mut sink);
+        let errors: Vec<String> = sink.iter().filter(|d| d.severity == Severity::Error).map(|d| d.message.clone()).collect();
+        assert_eq!(errors, ["no `nope` in std"]);
     }
 
     #[test]

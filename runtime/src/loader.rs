@@ -198,7 +198,7 @@ pub(crate) fn call_blocking(thunk: usize, buffer: usize, words: usize) {
         }
         block = helper.join().expect("a native call does not unwind");
     } else {
-        std::thread::scope(|scope| scope.spawn(|| run(block.as_mut_ptr())).join().expect("a native call does not unwind"));
+        run(block.as_mut_ptr());
     }
     // SAFETY: as above; the thunk wrote its result in the copy.
     unsafe { std::ptr::copy_nonoverlapping(block.as_ptr(), buffer as *mut u64, words) };

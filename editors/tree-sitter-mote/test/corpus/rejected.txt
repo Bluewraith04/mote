@@ -410,11 +410,11 @@ let a: (Int String) = x
 
 
 ================================================================================
-FunctionType: let f: (Int) Int = g
+FunctionType: let f: fn(Int) Int = g
 :error
 ================================================================================
 
-let f: (Int) Int = g
+let f: fn(Int) Int = g
 
 ---
 

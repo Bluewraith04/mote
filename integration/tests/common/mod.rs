@@ -26,20 +26,51 @@ pub fn corpus(group: &str) -> Vec<(String, String)> {
     files.iter().filter(|path| path.extension().is_some_and(|ext| ext == "mote")).map(|path| (path.file_stem().expect("a file name").to_string_lossy().into_owned(), std::fs::read_to_string(path).expect("a readable program"))).collect()
 }
 
+/// A synthetic message push or close to a port for integration tests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Feed {
+    pub port: usize,
+    pub at_ms: u64,
+    pub bytes: Option<Vec<u8>>,
+}
+
 /// The pushes a program asks for in its `// feed PORT MS BYTES` and `// close PORT MS` lines.
-pub fn feeds_of(source: &str) -> Vec<mote::Feed> {
+pub fn feeds_of(source: &str) -> Vec<Feed> {
     source
         .lines()
         .filter_map(|line| {
             let words: Vec<&str> = line.strip_prefix("// ")?.split(' ').collect();
             let (port, at_ms) = (words.get(1)?.parse().ok()?, words.get(2)?.parse().ok()?);
             match words[0] {
-                "feed" => Some(mote::Feed { port, at_ms, bytes: Some(words.get(3)?.split(',').map(|byte| byte.parse().unwrap()).collect()) }),
-                "close" => Some(mote::Feed { port, at_ms, bytes: None }),
+                "feed" => Some(Feed { port, at_ms, bytes: Some(words.get(3)?.split(',').map(|byte| byte.parse().unwrap()).collect()) }),
+                "close" => Some(Feed { port, at_ms, bytes: None }),
                 _ => None,
             }
         })
         .collect()
+}
+
+/// Spawns a background thread that pushes `feeds` to `runtime`'s ports on wall-clock time.
+pub fn spawn_feeder(runtime: &std::sync::Arc<mote_runtime::Runtime>, mut feeds: Vec<Feed>) {
+    if feeds.is_empty() {
+        return;
+    }
+    let runtime = runtime.clone();
+    feeds.sort_by_key(|feed| feed.at_ms);
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        for feed in feeds {
+            let target = start + std::time::Duration::from_millis(feed.at_ms);
+            let now = std::time::Instant::now();
+            if target > now {
+                std::thread::sleep(target - now);
+            }
+            match &feed.bytes {
+                Some(bytes) => drop(runtime.feed_port(feed.port, bytes)),
+                None => drop(runtime.close_port(feed.port)),
+            }
+        }
+    });
 }
 
 /// Every file below the root with the extension, in path order, without build output and version control.

@@ -5,7 +5,7 @@ import { Alphabet, decode, encode } from base64
 
 let HEX = "0123456789abcdef"
 
-fn invalid(text: String) -> Error { return Error.new(ErrorKind.InvalidData, text) }
+fn invalid(text: String) -> StdError { return StdError.new(ErrorKind.InvalidData, text) }
 
 fn hex_value(code: Int) -> Int {
     if code >= 48 && code <= 57 { return code - 48 }
@@ -22,7 +22,7 @@ pub struct Uuid: (Eq, Ord, Display) {
     pub fn nil() -> Uuid { return Uuid { data: [0; 16] } }
 
     /// An identifier from 16 bytes, which are taken as they are.
-    pub fn from_bytes(bytes: [UInt8]) -> Result<Uuid, Error> {
+    pub fn from_bytes(bytes: [UInt8]) -> Result<Uuid, StdError> {
         if bytes.len() != 16 { return Err(invalid("uuid: ${bytes.len()} bytes, not 16")) }
         var data: [UInt8; 16] = [0; 16]
         for i in 0..16 {
@@ -39,7 +39,7 @@ pub struct Uuid: (Eq, Ord, Display) {
     }
 
     /// A random identifier (version 4) from the system's source.
-    pub fn v4() -> Result<Uuid, Error> {
+    pub fn v4() -> Result<Uuid, StdError> {
         var bytes = system_bytes(16)?
         return Ok(Uuid.marked(bytes, 4))
     }
@@ -51,18 +51,18 @@ pub struct Uuid: (Eq, Ord, Display) {
     }
 
     /// A time-ordered identifier (version 7): the 48 bits of the Unix time in milliseconds, then random bits from the system's source.
-    pub fn v7(unix_millis: Int) -> Result<Uuid, Error> {
+    pub fn v7(unix_millis: Int) -> Result<Uuid, StdError> {
         var bytes = system_bytes(16)?
         return Uuid.stamped(unix_millis, bytes)
     }
 
     /// Like `v7` with the random bits from a seeded generator.
-    pub fn v7_from(unix_millis: Int, var random: Random) -> Result<Uuid, Error> {
+    pub fn v7_from(unix_millis: Int, var random: Random) -> Result<Uuid, StdError> {
         var bytes = random.bytes(16)
         return Uuid.stamped(unix_millis, bytes)
     }
 
-    fn stamped(unix_millis: Int, var bytes: [UInt8]) -> Result<Uuid, Error> {
+    fn stamped(unix_millis: Int, var bytes: [UInt8]) -> Result<Uuid, StdError> {
         if unix_millis < 0 || unix_millis >= 281474976710656 { return Err(invalid("uuid: ${unix_millis} does not fit 48 bits")) }
         var rest = unix_millis
         var at = 5
@@ -75,7 +75,7 @@ pub struct Uuid: (Eq, Ord, Display) {
     }
 
     /// An identifier from `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` or from the 32 digits alone, in either case.
-    pub fn parse(text: String) -> Result<Uuid, Error> {
+    pub fn parse(text: String) -> Result<Uuid, StdError> {
         let codes = text.bytes()
         let hyphenated = codes.len() == 36
         if !hyphenated && codes.len() != 32 { return Err(invalid("uuid: ${text}: not 32 digits or 36 characters")) }
@@ -100,7 +100,7 @@ pub struct Uuid: (Eq, Ord, Display) {
     }
 
     /// An identifier from 22 URL-safe base64 characters, as `to_base64` writes them.
-    pub fn from_base64(text: String) -> Result<Uuid, Error> {
+    pub fn from_base64(text: String) -> Result<Uuid, StdError> {
         return Uuid.from_bytes(decode(text, Alphabet.UrlSafe)?)
     }
 

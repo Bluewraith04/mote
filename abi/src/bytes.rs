@@ -93,6 +93,10 @@ impl Writer {
                 self.u8(SLOT_PAIR);
                 self.u32(offset);
             }
+            Slot::TraitObj(offset) => {
+                self.u8(SLOT_TRAIT_OBJ);
+                self.u32(offset);
+            }
             Slot::Repeat { offset, count, stride, ty } => {
                 self.u8(SLOT_REPEAT);
                 self.u32(offset);
@@ -112,6 +116,7 @@ const SLOT_REF: u8 = 0;
 const SLOT_ENUM: u8 = 1;
 const SLOT_PAIR: u8 = 2;
 const SLOT_REPEAT: u8 = 3;
+const SLOT_TRAIT_OBJ: u8 = 4;
 
 /// Takes little-endian values off a byte string.
 pub struct Reader<'a> {
@@ -167,6 +172,7 @@ impl<'a> Reader<'a> {
             SLOT_REF => Ok(Slot::Ref(self.u32()?)),
             SLOT_ENUM => Ok(Slot::Enum { offset: self.u32()?, ty: self.type_id()? }),
             SLOT_PAIR => Ok(Slot::Pair(self.u32()?)),
+            SLOT_TRAIT_OBJ => Ok(Slot::TraitObj(self.u32()?)),
             SLOT_REPEAT => Ok(Slot::Repeat { offset: self.u32()?, count: self.u32()?, stride: self.u32()?, ty: self.type_id()? }),
             tag => Err(BytesError::Tag(tag)),
         }

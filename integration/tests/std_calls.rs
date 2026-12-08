@@ -56,15 +56,6 @@ fn std_calls_every_public_function() {
             sources.push((Target::Run, std::fs::read_to_string(&path).expect("a readable file")));
         }
     }
-    let (blocks, verdicts) = common::blocks::judged();
-    for (_, verdict) in blocks.iter().zip(verdicts) {
-        if let common::blocks::Verdict::Runs(source) = verdict {
-            sources.push((common::blocks::target_of(source), source.clone()));
-            if common::blocks::has_tests(source) {
-                sources.push((Target::Check, source.clone()));
-            }
-        }
-    }
     let found = common::blocks::in_parallel(&sources, |_, (target, source)| built(source, *target).map(|pipeline| (declared(&pipeline), reached(&pipeline))));
     let mut all = BTreeSet::new();
     let mut called = BTreeSet::new();

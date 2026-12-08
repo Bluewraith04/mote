@@ -38,6 +38,7 @@ use mote_syntax::{ItemKind, ParamKind};
 
 use crate::cx::Cx;
 use crate::defs::{Bound, DefId, DefKind, GenericParam, ModuleId, Receiver};
+use crate::ide::RefTarget;
 use crate::program::Program;
 use crate::resolve::Scope;
 use crate::tree::{ArmBody, Block, Body, Condition, Else, ExprKind, Local, LocalKind, StmtKind};
@@ -59,6 +60,7 @@ pub fn check(program: &mut Program, interner: &mut Interner, sink: &mut Diagnost
 
 /// The state of the body being checked.
 pub(crate) struct FnCx {
+    pub body_def: Option<DefId>,
     pub module: ModuleId,
     pub scope: Scope,
     pub body: Body,
@@ -98,6 +100,7 @@ struct Frame {
 impl FnCx {
     pub fn new(module: ModuleId, scope: Scope, ret: TyId) -> Self {
         Self {
+            body_def: None,
             module,
             scope,
             body: Body::new(),
@@ -302,7 +305,7 @@ fn ty_uses_comptime(ast: &ast::Ast, interner: &Interner, id: Id<ast::Type>) -> b
         ast::TypeKind::Nullable(inner) => ty_uses_comptime(ast, interner, *inner),
         ast::TypeKind::Tuple(els) | ast::TypeKind::Union(els) => els.iter().any(|&t| ty_uses_comptime(ast, interner, t)),
         ast::TypeKind::Array { element, .. } => ty_uses_comptime(ast, interner, *element),
-        ast::TypeKind::Generic { args, .. } => args.iter().any(|g| match g {
+        ast::TypeKind::Generic { args, .. } | ast::TypeKind::TraitObj { args, .. } => args.iter().any(|g| match g {
             ast::GenericArg::Type(t) => ty_uses_comptime(ast, interner, *t),
             ast::GenericArg::Expr(e) => expr_uses_comptime(ast, interner, *e),
         }),
@@ -410,6 +413,9 @@ impl Cx<'_> {
             return;
         }
         f.scopes.last_mut().expect("a body has a scope").insert(name, local);
+        if let Some(body_def) = f.body_def {
+            self.record_ref(span, RefTarget::Local { body_def, local });
+        }
     }
 
     pub(crate) fn def_has_generics(&self, def: DefId) -> bool {
@@ -471,6 +477,7 @@ impl Cx<'_> {
         let self_ty = scope.self_ty.unwrap_or(TyId::ERROR);
         let ret = subst_ty(&mut self.program.types, raw_ret);
         let mut f = FnCx::new(module, scope, ret);
+        f.body_def = Some(def);
         f.bounds = self.param_bounds(def);
         if let Some(args) = inst_args {
             for param_bounds in &mut f.bounds {
@@ -548,6 +555,7 @@ impl Cx<'_> {
         let module = self.program.defs[def].module;
         let scope = Scope::empty(module);
         let mut f = FnCx::new(module, scope, TyId::UNIT);
+        f.body_def = Some(def);
         let block = self.block_stmts(&mut f, &test.body);
         f.body.block = block;
         self.program.checked.insert(def, f.body);

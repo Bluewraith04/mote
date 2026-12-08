@@ -3,9 +3,9 @@ import { Json, encode as encode_json, parse as parse_json } from json
 import { find_header, segments_of } from ._text
 import url_decode from .url
 
-fn bytes_to_json(body: [UInt8]) -> Result<Json, Error> {
+fn bytes_to_json(body: [UInt8]) -> Result<Json, StdError> {
     let text = String.from_bytes(body)
-    if text == null { return Err(Error.new(ErrorKind.InvalidData, "the body is not text")) }
+    if text == null { return Err(StdError.new(ErrorKind.InvalidData, "the body is not text")) }
     return parse_json(text)
 }
 
@@ -62,7 +62,11 @@ pub class Headers {
 
     /// Case-insensitive header lookup.
     pub fn __getitem__(self, name: String) -> String? {
-        return find_header(self.pairs(), name.to_lower())
+        let lower = name.to_lower()
+        for i in 0..self.names.len() {
+            if self.names[i] == lower { return self.values[i] }
+        }
+        return null
     }
 }
 
@@ -116,10 +120,10 @@ pub class Request {
     pub fn body_text(self) -> String? { return String.from_bytes(self.body) }
 
     /// The body parsed as JSON.
-    pub fn body_json(self) -> Result<Json, Error> { return bytes_to_json(self.body) }
+    pub fn body_json(self) -> Result<Json, StdError> { return bytes_to_json(self.body) }
 
     /// The JSON body decoded directly into `T`.
-    pub fn body_as<T>(self) -> Result<T, Error> {
+    pub fn body_as<T>(self) -> Result<T, StdError> {
         let parsed = self.body_json()?
         return parsed.decode<T>()
     }
@@ -144,7 +148,7 @@ pub class Response {
     pub fn json(status: Int, value: Json) -> Response { return Response.bytes(status, "application/json", value.to_string().bytes()) }
 
     /// Encodes `value` as JSON and builds a response with status `status`.
-    pub fn from_json<T>(status: Int, value: T) -> Result<Response, Error> {
+    pub fn from_json<T>(status: Int, value: T) -> Result<Response, StdError> {
         let encoded = encode_json(value)?
         return Ok(Response.json(status, encoded))
     }
@@ -167,10 +171,10 @@ pub class Response {
 
     pub fn body_text(self) -> String? { return String.from_bytes(self.body) }
 
-    pub fn body_json(self) -> Result<Json, Error> { return bytes_to_json(self.body) }
+    pub fn body_json(self) -> Result<Json, StdError> { return bytes_to_json(self.body) }
 
     /// The JSON body decoded directly into `T`.
-    pub fn body_as<T>(self) -> Result<T, Error> {
+    pub fn body_as<T>(self) -> Result<T, StdError> {
         let parsed = self.body_json()?
         return parsed.decode<T>()
     }

@@ -136,7 +136,7 @@ fn a_cell_no_closure_holds_is_a_register() {
     assert!(!got.contains("cell"), "{got}");
 }
 
-const APPLY: &str = "fn apply(f: (Int) -> Int, n: Int) -> Int {\n var s = 0\n var i = 0\n while i < n {\n s += f(i)\n i += 1\n }\n return s\n}\n";
+const APPLY: &str = "fn apply(f: fn(Int) -> Int, n: Int) -> Int {\n var s = 0\n var i = 0\n while i < n {\n s += f(i)\n i += 1\n }\n return s\n}\n";
 
 #[test]
 fn a_call_through_a_closure_made_in_the_same_function_runs_the_body_in_place() {
@@ -299,4 +299,45 @@ fn bounds_from_a_constant_test_reach_exactly_as_far_as_the_type_allows() {
     assert!(fits.contains("num_wrapping_add"), "{fits}");
     let over = after("fn f(n: Int8) -> Int8 {\n if n < 100 {\n return n + 29\n }\n return 0\n}", "f");
     assert!(!over.contains("wrapping"), "{over}");
+}
+
+#[test]
+fn array_index_in_while_loop_is_unchecked() {
+    let got = after("fn sum(a: [Int]) -> Int {\n var i = 0\n var s = 0\n while i < a.len() {\n s += a[i]\n i += 1\n }\n return s\n}", "sum");
+    assert!(got.contains("index_unchecked"), "{got}");
+    assert!(!got.contains("index "), "{got}");
+}
+
+#[test]
+fn array_set_in_for_range_loop_is_unchecked() {
+    let got = after("fn fill(var a: [Int]) {\n for i in 0..a.len() {\n a[i] = i\n }\n}", "fill");
+    assert!(got.contains("set_index_unchecked"), "{got}");
+    assert!(!got.contains("set_index "), "{got}");
+}
+
+#[test]
+fn list_index_keeps_check_when_list_mutates_between_check_and_read() {
+    let got = after("fn f(var xs: List<Int>) -> Int {\n let i = 0\n if i < xs.len() {\n xs.clear()\n return xs[i]\n }\n return 0\n}", "f");
+    assert!(got.contains("index ") && !got.contains("index_unchecked"), "{got}");
+}
+
+#[test]
+fn fixed_array_index_eliminates_check_only_within_length() {
+    let safe = after("fn f(a: [Int; 8], i: Int) -> Int {\n if i >= 0 && i < 8 {\n return a[i]\n }\n return 0\n}", "f");
+    assert!(safe.contains("index_unchecked") && !safe.contains("index "), "{safe}");
+    let unsafe_idx = after("fn f(a: [Int; 8], i: Int) -> Int {\n if i >= 0 && i <= 8 {\n return a[i]\n }\n return 0\n}", "f");
+    assert!(unsafe_idx.contains("index ") && !unsafe_idx.contains("index_unchecked"), "{unsafe_idx}");
+}
+
+#[test]
+fn pointer_null_check_is_eliminated_after_positive_alloc_or_guard_or_dominator() {
+    let alloc_loop = described("import std.mem\nfn main() {\n let n = 8\n let p = Pointer<Int>.alloc(n)\n var i = 0\n while i < n {\n p.store(i, i)\n i += 1\n }\n p.free()\n}");
+    assert!(alloc_loop.contains("ptr_store_nonnull"), "{alloc_loop}");
+    assert!(!alloc_loop.contains("ptr_store("), "{alloc_loop}");
+
+    let guarded = described("import std.mem\nfn read_if(p: Pointer<Int>) -> Int {\n if !p.is_null() {\n return p.load(0)\n }\n return 0\n}\nfn main() {\n println(read_if(Pointer<Int>.nil()))\n}");
+    assert!(guarded.contains("ptr_load_nonnull"), "{guarded}");
+
+    let dom = described("import std.mem\nfn sum2(p: Pointer<Int>) -> Int {\n return p.load(0) + p.load(1)\n}\nfn main() {\n println(sum2(Pointer<Int>.nil()))\n}");
+    assert!(dom.contains("ptr_load(") && dom.contains("ptr_load_nonnull("), "{dom}");
 }

@@ -14,17 +14,17 @@ pub class Subscription: (Closeable) {
     pub fn next(self) -> Signal? { return self.signals.recv() }
 
     /// Stops watching. The receiver gives the signals already caught, then ends; a second close is an `Err`.
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         let fd = self.fd.swap(-1)
-        if fd < 0 { return Err(Error.new(ErrorKind.Other, "signal: already closed")) }
+        if fd < 0 { return Err(StdError.new(ErrorKind.Other, "signal: already closed")) }
         signal_stop(fd)
         return Ok(null)
     }
 }
 
 /// Starts watching the signals; an `Err` for a list that is empty.
-pub fn subscribe(wanted: List<Signal>) -> Result<Subscription, Error> {
-    if wanted.is_empty() { return Err(Error.new(ErrorKind.InvalidData, "signal: no signals to watch")) }
+pub fn subscribe(wanted: List<Signal>) -> Result<Subscription, StdError> {
+    if wanted.is_empty() { return Err(StdError.new(ErrorKind.InvalidData, "signal: no signals to watch")) }
     let fd = signal_open()
     if fd < 0 { return Err(failure(fd, "signal")) }
     for each in wanted {

@@ -1,0 +1,242 @@
+// The fluent render pipeline spec with comptime vertex reflection.
+
+import { BindGroupLayout } from .bind
+import {
+    BLEND_ADDITIVE,
+    BLEND_NONE,
+    COMPARE_LESS,
+    CULL_NONE,
+    FORMAT_DEPTH32F,
+    FORMAT_RGBA8,
+    STEP_INSTANCE,
+    STEP_VERTEX,
+    TOPOLOGY_TRIANGLES,
+    VERT_F32,
+    VERT_F32X2,
+    VERT_F32X3,
+    VERT_F32X4,
+    VERT_S16X2,
+    VERT_S16X4,
+    VERT_S32,
+    VERT_S32X2,
+    VERT_S32X3,
+    VERT_S32X4,
+    VERT_S8X4,
+    VERT_U16X2,
+    VERT_U16X4,
+    VERT_U32,
+    VERT_U32X2,
+    VERT_U32X3,
+    VERT_U32X4,
+    VERT_U8X4,
+    VERT_UNORM16X2,
+    VERT_UNORM16X4,
+    VERT_UNORM8X4,
+} from .render
+import { wgsl_short_name } from .schema
+
+fn vert_attr_info(type_name: String) -> (Int, Int, Int)? {
+    let short = wgsl_short_name(type_name)
+    if short == "Float32" { return (VERT_F32, 4, 4) }
+    if short == "Vec2f" { return (VERT_F32X2, 8, 4) }
+    if short == "Vec3f" { return (VERT_F32X3, 16, 4) }
+    if short == "Vec4f" { return (VERT_F32X4, 16, 4) }
+    if short == "Int32" { return (VERT_S32, 4, 4) }
+    if short == "Vec2i" { return (VERT_S32X2, 8, 4) }
+    if short == "Vec3i" { return (VERT_S32X3, 16, 4) }
+    if short == "Vec4i" { return (VERT_S32X4, 16, 4) }
+    if short == "UInt32" { return (VERT_U32, 4, 4) }
+    if short == "Vec2u" { return (VERT_U32X2, 8, 4) }
+    if short == "Vec3u" { return (VERT_U32X3, 16, 4) }
+    if short == "Vec4u" { return (VERT_U32X4, 16, 4) }
+    if type_name == "[UInt16; 2]" { return (VERT_U16X2, 4, 2) }
+    if type_name == "[UInt16; 4]" { return (VERT_U16X4, 8, 2) }
+    if type_name == "[Int16; 2]" { return (VERT_S16X2, 4, 2) }
+    if type_name == "[Int16; 4]" { return (VERT_S16X4, 8, 2) }
+    if type_name == "[UInt8; 4]" { return (VERT_U8X4, 4, 1) }
+    if type_name == "[Int8; 4]" { return (VERT_S8X4, 4, 1) }
+    if short == "Unorm16x2" { return (VERT_UNORM16X2, 4, 2) }
+    if short == "Unorm16x4" { return (VERT_UNORM16X4, 8, 2) }
+    if short == "Unorm8x4" { return (VERT_UNORM8X4, 4, 1) }
+    return null
+}
+
+/// Fluent specification for compiling a `RenderKernel` with auto-layout and comptime vertex reflection.
+pub class RenderSpec {
+    pub vertex_wgsl: String
+    pub var fragment_wgsl: String?
+    pub var vertex_entry: String
+    pub var fragment_entry: String
+    pub var layout_handle: Int
+    pub var target_formats: List<Int>
+    pub var sample_count: Int
+    pub var slot_strides: List<Int>
+    pub var slot_steps: List<Int>
+    pub var slot_attr_counts: List<Int>
+    pub var locations: List<Int>
+    pub var formats: List<Int>
+    pub var offsets: List<Int>
+    pub var topology_val: Int
+    pub var blend_val: Int
+    pub var cull_val: Int
+    pub var depth_format: Int
+    pub var depth_write: Bool
+    pub var depth_compare: Int
+    pub var vert_error: String?
+
+    pub fn new(wgsl: String) -> RenderSpec {
+        var tf: List<Int> = List.new()
+        tf.push(FORMAT_RGBA8)
+        return RenderSpec {
+            vertex_wgsl: wgsl,
+            fragment_wgsl: null,
+            vertex_entry: "vs_main",
+            fragment_entry: "fs_main",
+            layout_handle: 0,
+            target_formats: tf,
+            sample_count: 1,
+            slot_strides: List.new(),
+            slot_steps: List.new(),
+            slot_attr_counts: List.new(),
+            locations: List.new(),
+            formats: List.new(),
+            offsets: List.new(),
+            topology_val: TOPOLOGY_TRIANGLES,
+            blend_val: BLEND_NONE,
+            cull_val: CULL_NONE,
+            depth_format: -1,
+            depth_write: true,
+            depth_compare: COMPARE_LESS,
+            vert_error: null,
+        }
+    }
+
+    pub fn fragment(var self, wgsl: String) -> RenderSpec {
+        self.fragment_wgsl = wgsl
+        return self
+    }
+
+    pub fn entries(var self, vs: String, fs: String) -> RenderSpec {
+        self.vertex_entry = vs
+        self.fragment_entry = fs
+        return self
+    }
+
+    fn push_slot<V>(var self, step_mode: Int, start_location: Int) -> RenderSpec {
+        comptime if !@is_flat(V) {
+            @compile_error("RenderSpec vertex/instance layout requires a flat struct type")
+        }
+        var loc = start_location
+        var offset = 0
+        var added = 0
+        comptime for f in @fields(V) {
+            let info = vert_attr_info(f.type_name)
+            if info == null {
+                self.vert_error = "Unsupported vertex field type `" + f.type_name + "` on `" + f.name + "`"
+            } else {
+                let (fmt, sz, align) = info
+                let rem = offset % align
+                if rem != 0 {
+                    offset += align - rem
+                }
+                if !f.name.starts_with("_pad") {
+                    self.locations.push(loc)
+                    self.formats.push(fmt)
+                    self.offsets.push(offset)
+                    loc += 1
+                    added += 1
+                }
+                offset += sz
+            }
+        }
+        self.slot_strides.push(@size_of(V))
+        self.slot_steps.push(step_mode)
+        self.slot_attr_counts.push(added)
+        return self
+    }
+
+    /// Appends a per-vertex buffer slot derived from flat struct `V` at compile time.
+    pub fn vertex<V>(var self, start_location: Int = 0) -> RenderSpec {
+        return self.push_slot<V>(STEP_VERTEX, start_location)
+    }
+
+    /// Appends a per-instance buffer slot derived from flat struct `I` at compile time.
+    pub fn instance<I>(var self, start_location: Int = 0) -> RenderSpec {
+        return self.push_slot<I>(STEP_INSTANCE, start_location)
+    }
+
+    pub fn blend_alpha(var self) -> RenderSpec {
+        self.blend_val = 1
+        return self
+    }
+
+    pub fn blend_additive(var self) -> RenderSpec {
+        self.blend_val = BLEND_ADDITIVE
+        return self
+    }
+
+    pub fn blend_none(var self) -> RenderSpec {
+        self.blend_val = 0
+        return self
+    }
+
+    pub fn cull_back(var self) -> RenderSpec {
+        self.cull_val = 1
+        return self
+    }
+
+    pub fn cull_front(var self) -> RenderSpec {
+        self.cull_val = 2
+        return self
+    }
+
+    pub fn cull_none(var self) -> RenderSpec {
+        self.cull_val = 0
+        return self
+    }
+
+    pub fn topology(var self, t: Int) -> RenderSpec {
+        self.topology_val = t
+        return self
+    }
+
+    pub fn target(var self, format: Int) -> RenderSpec {
+        var tf: List<Int> = List.new()
+        tf.push(format)
+        self.target_formats = tf
+        return self
+    }
+
+    pub fn targets(var self, formats: [Int]) -> RenderSpec {
+        var tf: List<Int> = List.new()
+        for f in formats {
+            tf.push(f)
+        }
+        self.target_formats = tf
+        return self
+    }
+
+    /// Configures a depth-only pipeline with zero color attachments and no fragment shader.
+    pub fn no_color(var self) -> RenderSpec {
+        self.target_formats = List.new()
+        self.fragment_entry = ""
+        return self
+    }
+
+    pub fn msaa(var self, samples: Int = 4) -> RenderSpec {
+        self.sample_count = samples
+        return self
+    }
+
+    pub fn depth(var self, format: Int = FORMAT_DEPTH32F, write: Bool = true, compare: Int = COMPARE_LESS) -> RenderSpec {
+        self.depth_format = format
+        self.depth_write = write
+        self.depth_compare = compare
+        return self
+    }
+
+    pub fn layout(var self, layout: BindGroupLayout) -> RenderSpec {
+        self.layout_handle = layout.raw()
+        return self
+    }
+}

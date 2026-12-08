@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use mote_base::{Arena, Interner, Symbol};
 
 use crate::defs::{Def, DefId, DefKind, ExtendDef, ExtendId, GenericParam, Module, ModuleId, Resolved, TyHead};
+use crate::ide::IdeIndex;
 use crate::tree::{Body, FnRef};
 use crate::types::{BuiltinTy, ConstArg, ConstVal, GenericArg, TyId, TyKind, TypeNames, Types};
 
@@ -73,6 +74,8 @@ pub struct Program {
     pub init: Vec<Init>,
     /// The trait each default method copied into a listing type comes from.
     pub listed_defaults: HashMap<DefId, DefId>,
+    /// Populated when resolving/checking in IDE analysis mode (`resolve_with_ide`).
+    pub ide: Option<IdeIndex>,
 }
 
 impl Default for Program {
@@ -100,6 +103,7 @@ impl Program {
             order: Vec::new(),
             init: Vec::new(),
             listed_defaults: HashMap::new(),
+            ide: None,
         }
     }
 
@@ -175,7 +179,7 @@ impl Program {
     /// Whether a value of the type can change without a write to the value that holds it.
     pub fn changes_inside(&self, ty: TyId) -> bool {
         match self.types.kind(ty) {
-            TyKind::Array(_) | TyKind::Any => true,
+            TyKind::Array(_) | TyKind::Any | TyKind::TraitObj { .. } => true,
             TyKind::FixedArray(inner, _) | TyKind::Optional(inner) => self.changes_inside(*inner),
             TyKind::Tuple(members) | TyKind::Union(members) => members.iter().any(|&member| self.changes_inside(member)),
             TyKind::Builtin { kind, .. } => *kind == BuiltinTy::List,

@@ -91,7 +91,7 @@ impl Cx<'_> {
             (["std", "collections"], "Set") => self.program.std.set = Some(def),
             (["std", "collections"], "Range") => self.program.std.range = Some(def),
             (["std", "result"], "Result") | (["std", "option"], "Result") => self.program.std.result = Some(def),
-            (["std", "error"], "Error") => self.program.std.error = Some(def),
+            (["std", "error"], "StdError") => self.program.std.error = Some(def),
             (["std", "error"], "ErrorKind") => self.program.std.error_kind = Some(def),
             (["std", "traits"], "Display") => self.program.std.display = Some(def),
             (["std", "traits"], "Debug") => self.program.std.debug = Some(def),

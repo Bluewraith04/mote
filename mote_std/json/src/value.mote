@@ -71,7 +71,7 @@ pub enum Json {
     }
 
     /// Decodes this JSON value into a `T`: a record takes its fields from the members of an object by name, and an optional field may be left out. An `Err` names the place of the first mismatch; a field with a default is not taken from it, and a map with other than `String` keys, a function or handle is an `Err`.
-    pub fn decode<T>(self) -> Result<T, Error> {
+    pub fn decode<T>(self) -> Result<T, StdError> {
         return decode_value<T>(self, "$", 0)
     }
 
@@ -171,11 +171,11 @@ fn render(json: Json, step: Int, depth: Int) -> String {
     }
 }
 
-fn expected(what: String, path: String) -> Error {
-    return Error.new(ErrorKind.InvalidData, "expected ${what} at ${path}")
+fn expected(what: String, path: String) -> StdError {
+    return StdError.new(ErrorKind.InvalidData, "expected ${what} at ${path}")
 }
 
-fn int_cast<T>(n: Int, path: String) -> Result<T, Error> {
+fn int_cast<T>(n: Int, path: String) -> Result<T, StdError> {
     const info = @type_info(T)
     comptime if info.name == "Int" || info.name == "Int64" { return Ok(n) }
     comptime if info.name == "Int8" {
@@ -196,7 +196,7 @@ fn int_cast<T>(n: Int, path: String) -> Result<T, Error> {
     return Err(expected("${info.name}", path))
 }
 
-fn decode_variant<T>(json: Json, path: String, depth: Int) -> Result<T, Error> {
+fn decode_variant<T>(json: Json, path: String, depth: Int) -> Result<T, StdError> {
     var name = json.as_text()
     var inner = Json.Null
     if name == null {
@@ -228,7 +228,7 @@ fn decode_variant<T>(json: Json, path: String, depth: Int) -> Result<T, Error> {
                             out = @__with_variant_field(out, v.name, f.name, fv)
                         }
                     } else {
-                        if found == null { return Err(Error.new(ErrorKind.InvalidData, "missing ${f.name} at ${at}")) }
+                        if found == null { return Err(StdError.new(ErrorKind.InvalidData, "missing ${f.name} at ${at}")) }
                         let fv = decode_value<@VariantFieldType(T, v.name, f.name)>(found, fat, depth + 1)?
                         out = @__with_variant_field(out, v.name, f.name, fv)
                     }
@@ -256,10 +256,10 @@ fn decode_variant<T>(json: Json, path: String, depth: Int) -> Result<T, Error> {
             }
         }
     }
-    return Err(Error.new(ErrorKind.InvalidData, "no variant ${name!} at ${path}"))
+    return Err(StdError.new(ErrorKind.InvalidData, "no variant ${name!} at ${path}"))
 }
 
-fn array_items(json: Json, path: String) -> Result<List<Json>, Error> {
+fn array_items(json: Json, path: String) -> Result<List<Json>, StdError> {
     let found: List<Json>? = match json {
         Array(list) => Some(list)
         _ => None
@@ -268,8 +268,8 @@ fn array_items(json: Json, path: String) -> Result<List<Json>, Error> {
     return Ok(found)
 }
 
-fn decode_value<T>(json: Json, path: String, depth: Int) -> Result<T, Error> {
-    if depth > 256 { return Err(Error.new(ErrorKind.InvalidData, "a value nested too deeply to decode from JSON")) }
+fn decode_value<T>(json: Json, path: String, depth: Int) -> Result<T, StdError> {
+    if depth > 256 { return Err(StdError.new(ErrorKind.InvalidData, "a value nested too deeply to decode from JSON")) }
     const info = @type_info(T)
     comptime if info.kind == Kind.Bool {
         let value = json.as_bool()
@@ -363,7 +363,7 @@ fn decode_value<T>(json: Json, path: String, depth: Int) -> Result<T, Error> {
                     @set_field(out, f.name, decode_value<@FieldType(T, f.name)>(found, at, depth + 1)?)
                 }
             } else {
-                if found == null { return Err(Error.new(ErrorKind.InvalidData, "missing ${f.name} at ${path}")) }
+                if found == null { return Err(StdError.new(ErrorKind.InvalidData, "missing ${f.name} at ${path}")) }
                 @set_field(out, f.name, decode_value<@FieldType(T, f.name)>(found, at, depth + 1)?)
             }
         }
@@ -373,7 +373,7 @@ fn decode_value<T>(json: Json, path: String, depth: Int) -> Result<T, Error> {
     } else comptime if info.kind == Kind.Union {
         return decode_union<T>(json, path, depth)
     } else {
-        return Err(Error.new(ErrorKind.InvalidData, "${info.name} cannot be decoded from JSON"))
+        return Err(StdError.new(ErrorKind.InvalidData, "${info.name} cannot be decoded from JSON"))
     }
 }
 
@@ -389,7 +389,7 @@ fn json_matches_kind(json: Json, kind: Kind) -> Bool {
     }
 }
 
-fn decode_union<T>(json: Json, path: String, depth: Int) -> Result<T, Error> {
+fn decode_union<T>(json: Json, path: String, depth: Int) -> Result<T, StdError> {
     const info = @type_info(T)
     if json.is_null() {
         comptime for i in 0..info.variant_count {

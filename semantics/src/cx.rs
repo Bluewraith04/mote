@@ -4,7 +4,9 @@ use mote_base::{Diagnostic, DiagnosticSink, Id, Interner, Span, Symbol};
 use mote_syntax as ast;
 
 use crate::defs::{DefId, ModuleId, Resolved};
+use crate::ide::RefTarget;
 use crate::program::Program;
+use crate::resolve::ImportTarget;
 use crate::types::TyId;
 
 /// Whether a declaration's type is still being worked out.
@@ -18,7 +20,9 @@ pub(crate) enum Progress {
 pub(crate) struct Cx<'a> {
     pub asts: &'a [ast::Ast],
     pub ids: Vec<ModuleId>,
-    pub imports: Vec<HashMap<Id<ast::Item>, usize>>,
+    pub imports: Vec<HashMap<Id<ast::Item>, ImportTarget>>,
+    /// Imports whose optional parent fallback was skipped to avoid false cycles.
+    pub skip_parent: HashSet<(usize, Id<ast::Item>)>,
     pub prelude: Option<ModuleId>,
     pub program: &'a mut Program,
     pub interner: &'a mut Interner,
@@ -47,6 +51,7 @@ impl<'a> Cx<'a> {
             asts,
             prelude: program.prelude,
             imports: vec![HashMap::new(); ids.len()],
+            skip_parent: HashSet::new(),
             bound_at: vec![HashMap::new(); ids.len()],
             ids,
             program,
@@ -69,6 +74,14 @@ impl<'a> Cx<'a> {
 
     pub fn error(&mut self, span: Span, message: impl Into<String>) {
         self.sink.emit(Diagnostic::error(message, span));
+    }
+
+    pub(crate) fn record_ref(&mut self, span: Span, target: RefTarget) {
+        if span != Span::default()
+            && let Some(ide) = self.program.ide.as_mut()
+        {
+            ide.refs.push((span, target));
+        }
     }
 
     pub fn text(&self, name: Symbol) -> String {

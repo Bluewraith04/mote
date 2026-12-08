@@ -6,10 +6,10 @@ import Record from .record
 pub class Logger {
     label: String
     var floor: Level
-    sink: (Record) -> Null
+    sink: fn(Record) -> Null
 
     /// A logger that passes each record at `Info` or above to the sink.
-    pub fn new(name: String, sink: (Record) -> Null) -> Logger {
+    pub fn new(name: String, sink: fn(Record) -> Null) -> Logger {
         return Logger { label: name, floor: Level.Info, sink: sink }
     }
 

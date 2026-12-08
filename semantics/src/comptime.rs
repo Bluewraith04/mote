@@ -42,11 +42,15 @@ fn is_flat_inner(program: &Program, ty: TyId, env: &[GenericArg], seen: &mut Has
     }
     let out = match program.types.kind(ty) {
         TyKind::Error | TyKind::Unit | TyKind::Bool | TyKind::Int(_) | TyKind::Float(_) => true,
-        TyKind::Builtin { kind: BuiltinTy::Pointer, .. } => true,
+        TyKind::Builtin {
+            kind: BuiltinTy::Pointer | BuiltinTy::F32x4 | BuiltinTy::F64x2 | BuiltinTy::I32x4 | BuiltinTy::I64x2 | BuiltinTy::I16x8 | BuiltinTy::I8x16,
+            ..
+        } => true,
         TyKind::String
         | TyKind::Array(_)
         | TyKind::Function(_)
         | TyKind::Any
+        | TyKind::TraitObj { .. }
         | TyKind::Union(_)
         | TyKind::Builtin { .. }
         | TyKind::Param { .. }
@@ -136,7 +140,7 @@ fn size_inner(program: &Program, ty: TyId, env: &[GenericArg], seen: &mut HashSe
             let members = members.clone();
             struct_layout(&members.into_iter().map(|m| (m, env.to_vec(), seen.clone())).collect::<Vec<_>>(), program)
         }
-        TyKind::Union(_) | TyKind::Any => 16,
+        TyKind::Union(_) | TyKind::Any | TyKind::TraitObj { .. } => 16,
         TyKind::Adt { def, args } => {
             let def = *def;
             let resolved_args: Vec<GenericArg> = args
@@ -227,7 +231,7 @@ fn align_inner(program: &Program, ty: TyId, env: &[GenericArg], seen: &mut HashS
             crate::types::FloatTy::F32 => 4,
             crate::types::FloatTy::F64 => 8,
         },
-        TyKind::String | TyKind::Array(_) | TyKind::Function(_) | TyKind::Builtin { .. } | TyKind::Union(_) | TyKind::Any => 8,
+        TyKind::String | TyKind::Array(_) | TyKind::Function(_) | TyKind::Builtin { .. } | TyKind::Union(_) | TyKind::Any | TyKind::TraitObj { .. } => 8,
         TyKind::Optional(inner) => align_inner(program, *inner, env, seen).max(1),
         TyKind::FixedArray(inner, _) => align_inner(program, *inner, env, seen).max(1),
         TyKind::Tuple(members) => {
@@ -1316,6 +1320,7 @@ fn kind_variant_name(program: &Program, ty: TyId) -> &'static str {
         TyKind::Optional(_) => "Optional",
         TyKind::Union(_) => "Union",
         TyKind::Any => "Any",
+        TyKind::TraitObj { .. } => "dyn",
         TyKind::Function(_) => "Function",
         TyKind::Builtin { kind, .. } => match kind {
             BuiltinTy::List => "List",
@@ -1579,6 +1584,7 @@ pub fn default_value_expr(
             let inner = body.expr(ExprKind::Null, TyId::UNIT, span);
             Ok(body.expr(ExprKind::Convert { conversion: Conversion::ToUnion, expr: inner }, ty, span))
         }
+        TyKind::TraitObj { .. } => Err(format!("cannot default-construct `{}`", program.render_source(ty, interner))),
         TyKind::Adt { def, args } => {
             if seen.contains(&ty) {
                 return Err(format!("cannot default-construct cyclic type `{}`", program.render_source(ty, interner)));
@@ -1820,7 +1826,7 @@ fn normalize_ty_consts_memo(cx: &mut Cx, ty: TyId, done: &mut HashMap<TyId, TyId
             if params == f.params && ret == f.ret {
                 ty
             } else {
-                cx.program.types.function(params, ret, f.send)
+                cx.program.types.function_with_abi(params, ret, f.send, f.extern_c)
             }
         }
         _ => ty,
@@ -1861,6 +1867,14 @@ pub(crate) fn normalize_body_consts(cx: &mut Cx, body: &mut Body) {
                         GenericArg::Const(c) => GenericArg::Const(normalize_const_arg(cx, c)),
                     })
                     .collect();
+            }
+            ExprKind::Call { callee: Callee::TraitObjMethod { trait_args, own_args, .. }, .. } => {
+                for g in trait_args.iter_mut().chain(own_args.iter_mut()) {
+                    match g {
+                        GenericArg::Type(t) => *t = normalize_ty_consts_memo(cx, *t, &mut done),
+                        GenericArg::Const(c) => *c = normalize_const_arg(cx, c),
+                    }
+                }
             }
             ExprKind::Call { callee: Callee::Builtin { generic_args, .. }, .. } => {
                 *generic_args = generic_args

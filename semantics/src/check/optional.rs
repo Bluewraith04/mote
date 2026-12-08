@@ -2,10 +2,10 @@ use mote_base::{Id, Span};
 use mote_syntax as ast;
 use mote_syntax::Ident;
 
-use super::coerce::plan;
 use super::FnCx;
 use crate::cx::Cx;
-use crate::tree::{Arm, ArmBody, Expr, ExprKind, Local, LocalKind, Match, PatternKind};
+use crate::defs::Receiver;
+use crate::tree::{Arm, ArmBody, Expr, ExprKind, FnRef, Local, LocalKind, Match, PatternKind};
 use crate::types::{TyId, TyKind};
 
 impl Cx<'_> {
@@ -52,7 +52,7 @@ impl Cx<'_> {
         if default_ty == TyId::ERROR {
             return self.error_expr(f, span);
         }
-        let target = if plan(self.program, default_ty, inner).is_some() { inner } else { ty };
+        let target = if self.plan_expr(f, default_ty, inner).is_some() { inner } else { ty };
         let (local, value) = self.fresh_local(f, inner, span);
         let some = self.coerce(f, value, target, span);
         let none = self.coerce(f, default, target, span);
@@ -117,20 +117,57 @@ impl Cx<'_> {
             return self.error_expr(f, span);
         };
         let ret = f.ret;
+        let mut from_fn = None;
         if ret != TyId::ERROR {
             match (error, self.payload_of(ret)) {
                 (None, Some((_, None))) => {}
                 (None, _) => self.error(span, "`?` on an optional needs a function returning an optional"),
                 (Some(error), Some((_, Some(fits)))) => {
-                    if plan(self.program, error, fits).is_none() {
-                        let message = format!("the error {} does not fit {}", self.show_ty(error), self.show_ty(fits));
-                        self.error(span, message);
+                    if self.plan_expr(f, error, fits).is_none() {
+                        if let Some(found) = self.find_from_conversion(f, error, fits) {
+                            from_fn = Some(found);
+                        } else {
+                            let message = format!("the error {} does not fit {}", self.show_ty(error), self.show_ty(fits));
+                            self.error(span, message);
+                        }
                     }
                 }
                 (Some(_), _) => self.error(span, "`?` on a Result needs a function returning a Result"),
             }
         }
-        f.body.expr(ExprKind::Propagate(value), payload, span)
+        let expr_id = f.body.expr(ExprKind::Propagate(value), payload, span);
+        if let Some(found) = from_fn {
+            f.body.propagate_from.insert(expr_id, found);
+        }
+        expr_id
+    }
+
+    fn find_from_conversion(&mut self, f: &FnCx, from_ty: TyId, target_ty: TyId) -> Option<FnRef> {
+        let from_sym = self.interner.get("from")?;
+        let mut exact = None;
+        let mut fits = Vec::new();
+        for (method, type_args) in self.methods_for_type(target_ty, from_sym) {
+            if !self.visible(f, method, self.program.defs[method].is_pub) {
+                continue;
+            }
+            let Some(func) = self.program.defs[method].function() else { continue };
+            if func.receiver != Receiver::None || !func.generics.is_empty() || func.params.len() != 1 || func.params[0].is_var {
+                continue;
+            }
+            let ret_ty = self.program.types.subst_generic(func.ret, &type_args);
+            if ret_ty != target_ty {
+                continue;
+            }
+            let param_ty = self.program.types.subst_generic(func.params[0].ty, &type_args);
+            if param_ty == from_ty {
+                exact = Some(FnRef { def: method, args: type_args });
+                break;
+            }
+            if self.plan_expr(f, from_ty, param_ty).is_some() {
+                fits.push(FnRef { def: method, args: type_args });
+            }
+        }
+        exact.or_else(|| if fits.len() == 1 { fits.into_iter().next() } else { None })
     }
 
     /// `e!`.

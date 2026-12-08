@@ -1,4 +1,4 @@
-fn work() -> Result<Int, Error> {
+fn work() -> Result<Int, StdError> {
     var total = 0
     scope {
         let h = spawn { return 20 }
@@ -7,7 +7,7 @@ fn work() -> Result<Int, Error> {
     return Ok(total)
 }
 
-fn looped() -> Result<Int, Error> {
+fn looped() -> Result<Int, StdError> {
     let n = 0
     while true {
         scope {

@@ -268,3 +268,12 @@ fn a_return_through_a_with_inside_a_scope_closes_then_waits() {
         ],
     );
 }
+
+#[test]
+fn a_trait_object_and_fixed_array_of_arrays_detach_across_tasks() {
+    let (compiled, out) = lowered(
+        "trait Show { fn show(self) -> Int }\nclass Boxed: (Show) {\n xs: [Int]\n pub fn show(self) -> Int { return self.xs[0] }\n}\nfn f(d: dyn (Show + Send), grid: [[Int]; 2]) {\n spawn { let _ = d.show() }\n spawn { let _ = grid[0][0] }\n}",
+    );
+    let ir_text = text(&compiled, &out, &["f"]);
+    assert_eq!(ir_text.matches("detach ").count(), 2, "{ir_text}");
+}

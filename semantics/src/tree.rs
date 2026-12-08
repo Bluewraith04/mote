@@ -17,6 +17,8 @@ pub struct Body {
     pub is_generator: bool,
     /// A call whose arguments are written in another order than its parameters: the `args` positions in evaluation order.
     pub arg_order: std::collections::HashMap<Id<Expr>, Vec<u32>>,
+    /// A `?` expression that converts its `Result` error via a `from` constructor on the enclosing function's error type.
+    pub propagate_from: std::collections::HashMap<Id<Expr>, FnRef>,
 }
 
 impl Body {
@@ -118,6 +120,8 @@ pub enum Callee {
     Function(FnRef),
     /// A trait method on a type known only after instantiation: `T: Ord` calling `compare`.
     TraitMethod { method: DefId, self_ty: TyId, args: Vec<GenericArg> },
+    /// A dynamically dispatched method call on a `dyn Trait` value.
+    TraitObjMethod { trait_def: DefId, trait_args: Vec<GenericArg>, method: DefId, method_index: u32, own_args: Vec<GenericArg> },
     /// A compiler builtin call `@name(...)` / `@__name(...)`.
     Builtin { name: Symbol, generic_args: Vec<GenericArg> },
     /// A function value.
@@ -139,6 +143,8 @@ pub enum Conversion {
     Adapt,
     /// Zero-copy owner-to-view coercion (`[T]`/`List<T>`/`Buffer<T>`/`Bytes`/`MutSpan<T>` -> `Span<T>`/`MutSpan<T>`, `String` -> `StrView`).
     ToView,
+    /// A concrete value (or `dyn (T + Send)`) boxed or wrapped into `dyn T`.
+    ToTraitObj,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

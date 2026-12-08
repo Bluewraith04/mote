@@ -1,0 +1,159 @@
+// Typed WGSL expressions: operators, casts, and vector swizzles.
+
+import { Vec2f, Vec3f, Vec4f, Vec2u, Vec3u, Vec4u, Vec2i, Vec3i, Vec4i } from .types
+
+/// Typed WGSL expression node.
+pub struct Expr<T> {
+    pub code: String
+
+    pub fn raw(code: String) -> Expr<T> {
+        return Expr<T> { code: code }
+    }
+
+    pub fn __add__(self, other: Expr<T>) -> Expr<T> {
+        return Expr<T> { code: "(${self.code} + ${other.code})" }
+    }
+
+    pub fn __sub__(self, other: Expr<T>) -> Expr<T> {
+        return Expr<T> { code: "(${self.code} - ${other.code})" }
+    }
+
+    pub fn __mul__(self, other: Expr<T>) -> Expr<T> {
+        return Expr<T> { code: "(${self.code} * ${other.code})" }
+    }
+
+    pub fn __div__(self, other: Expr<T>) -> Expr<T> {
+        return Expr<T> { code: "(${self.code} / ${other.code})" }
+    }
+
+    pub fn __rem__(self, other: Expr<T>) -> Expr<T> {
+        return Expr<T> { code: "(${self.code} % ${other.code})" }
+    }
+
+    pub fn __neg__(self) -> Expr<T> {
+        return Expr<T> { code: "(-${self.code})" }
+    }
+
+    pub fn __bit_and__(self, other: Expr<T>) -> Expr<T> {
+        return Expr<T> { code: "(${self.code} & ${other.code})" }
+    }
+
+    pub fn __bit_or__(self, other: Expr<T>) -> Expr<T> {
+        return Expr<T> { code: "(${self.code} | ${other.code})" }
+    }
+
+    pub fn __bit_xor__(self, other: Expr<T>) -> Expr<T> {
+        return Expr<T> { code: "(${self.code} ^ ${other.code})" }
+    }
+
+    pub fn __shl__(self, other: Expr<T>) -> Expr<T> {
+        return Expr<T> { code: "(${self.code} << ${other.code})" }
+    }
+
+    pub fn __shr__(self, other: Expr<T>) -> Expr<T> {
+        return Expr<T> { code: "(${self.code} >> ${other.code})" }
+    }
+
+    pub fn __eq__(self, other: Expr<T>) -> Expr<Bool> {
+        return Expr<Bool> { code: "(${self.code} == ${other.code})" }
+    }
+
+    pub fn __ne__(self, other: Expr<T>) -> Expr<Bool> {
+        return Expr<Bool> { code: "(${self.code} != ${other.code})" }
+    }
+
+    pub fn __lt__(self, other: Expr<T>) -> Expr<Bool> {
+        return Expr<Bool> { code: "(${self.code} < ${other.code})" }
+    }
+
+    pub fn __le__(self, other: Expr<T>) -> Expr<Bool> {
+        return Expr<Bool> { code: "(${self.code} <= ${other.code})" }
+    }
+
+    pub fn __gt__(self, other: Expr<T>) -> Expr<Bool> {
+        return Expr<Bool> { code: "(${self.code} > ${other.code})" }
+    }
+
+    pub fn __ge__(self, other: Expr<T>) -> Expr<Bool> {
+        return Expr<Bool> { code: "(${self.code} >= ${other.code})" }
+    }
+
+    pub fn and(self, other: Expr<Bool>) -> Expr<Bool> {
+        return Expr<Bool> { code: "(${self.code} && ${other.code})" }
+    }
+
+    pub fn or(self, other: Expr<Bool>) -> Expr<Bool> {
+        return Expr<Bool> { code: "(${self.code} || ${other.code})" }
+    }
+
+    pub fn not(self) -> Expr<Bool> {
+        return Expr<Bool> { code: "(!${self.code})" }
+    }
+
+    pub fn to_f32(self) -> Expr<Float32> {
+        return Expr<Float32> { code: "f32(${self.code})" }
+    }
+
+    pub fn to_u32(self) -> Expr<UInt32> {
+        return Expr<UInt32> { code: "u32(${self.code})" }
+    }
+
+    pub fn to_i32(self) -> Expr<Int32> {
+        return Expr<Int32> { code: "i32(${self.code})" }
+    }
+}
+
+extend Expr<Vec2f> {
+    pub fn x(self) -> Expr<Float32> { return Expr<Float32> { code: "${self.code}.x" } }
+    pub fn y(self) -> Expr<Float32> { return Expr<Float32> { code: "${self.code}.y" } }
+}
+
+extend Expr<Vec3f> {
+    pub fn x(self) -> Expr<Float32> { return Expr<Float32> { code: "${self.code}.x" } }
+    pub fn y(self) -> Expr<Float32> { return Expr<Float32> { code: "${self.code}.y" } }
+    pub fn z(self) -> Expr<Float32> { return Expr<Float32> { code: "${self.code}.z" } }
+}
+
+extend Expr<Vec4f> {
+    pub fn x(self) -> Expr<Float32> { return Expr<Float32> { code: "${self.code}.x" } }
+    pub fn y(self) -> Expr<Float32> { return Expr<Float32> { code: "${self.code}.y" } }
+    pub fn z(self) -> Expr<Float32> { return Expr<Float32> { code: "${self.code}.z" } }
+    pub fn w(self) -> Expr<Float32> { return Expr<Float32> { code: "${self.code}.w" } }
+    pub fn scale(self, s: Expr<Float32>) -> Expr<Vec4f> { return Expr<Vec4f> { code: "(${self.code} * ${s.code})" } }
+}
+
+extend Expr<Vec2u> {
+    pub fn x(self) -> Expr<UInt32> { return Expr<UInt32> { code: "${self.code}.x" } }
+    pub fn y(self) -> Expr<UInt32> { return Expr<UInt32> { code: "${self.code}.y" } }
+}
+
+extend Expr<Vec3u> {
+    pub fn x(self) -> Expr<UInt32> { return Expr<UInt32> { code: "${self.code}.x" } }
+    pub fn y(self) -> Expr<UInt32> { return Expr<UInt32> { code: "${self.code}.y" } }
+    pub fn z(self) -> Expr<UInt32> { return Expr<UInt32> { code: "${self.code}.z" } }
+}
+
+extend Expr<Vec4u> {
+    pub fn x(self) -> Expr<UInt32> { return Expr<UInt32> { code: "${self.code}.x" } }
+    pub fn y(self) -> Expr<UInt32> { return Expr<UInt32> { code: "${self.code}.y" } }
+    pub fn z(self) -> Expr<UInt32> { return Expr<UInt32> { code: "${self.code}.z" } }
+    pub fn w(self) -> Expr<UInt32> { return Expr<UInt32> { code: "${self.code}.w" } }
+}
+
+extend Expr<Vec2i> {
+    pub fn x(self) -> Expr<Int32> { return Expr<Int32> { code: "${self.code}.x" } }
+    pub fn y(self) -> Expr<Int32> { return Expr<Int32> { code: "${self.code}.y" } }
+}
+
+extend Expr<Vec3i> {
+    pub fn x(self) -> Expr<Int32> { return Expr<Int32> { code: "${self.code}.x" } }
+    pub fn y(self) -> Expr<Int32> { return Expr<Int32> { code: "${self.code}.y" } }
+    pub fn z(self) -> Expr<Int32> { return Expr<Int32> { code: "${self.code}.z" } }
+}
+
+extend Expr<Vec4i> {
+    pub fn x(self) -> Expr<Int32> { return Expr<Int32> { code: "${self.code}.x" } }
+    pub fn y(self) -> Expr<Int32> { return Expr<Int32> { code: "${self.code}.y" } }
+    pub fn z(self) -> Expr<Int32> { return Expr<Int32> { code: "${self.code}.z" } }
+    pub fn w(self) -> Expr<Int32> { return Expr<Int32> { code: "${self.code}.w" } }
+}

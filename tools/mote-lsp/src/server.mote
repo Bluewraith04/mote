@@ -1,0 +1,299 @@
+// LSP message dispatcher routing JSON-RPC requests and notifications to `Analyzer`.
+
+import { Json, parse } from json
+import Analyzer from .analyzer
+import { error_response, notification_raw, response_raw } from .rpc
+import uri_to_path from .uri
+
+let INITIALIZE_RESULT = "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{\"includeText\":true}},\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"referencesProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}},\"serverInfo\":{\"name\":\"mote-lsp\",\"version\":\"0.2.2\"}}"
+
+fn get_str(obj: Json, key: String) -> String? {
+    let field = obj.get(key)
+    if field == null { return null }
+    return field.as_text()
+}
+
+fn doc_path(params: Json) -> String? {
+    let td = params.get("textDocument")
+    if td == null { return null }
+    let uri = get_str(td, "uri")
+    if uri == null { return null }
+    return uri_to_path(uri)
+}
+
+fn pos_line_col(params: Json) -> (Int, Int)? {
+    let pos = params.get("position")
+    if pos == null { return null }
+    let line_v = pos.get("line")
+    let col_v = pos.get("character")
+    if line_v == null || col_v == null { return null }
+    let line = line_v.as_int()
+    let col = col_v.as_int()
+    if line == null || col == null { return null }
+    return (line, col)
+}
+
+fn extract_root(params: Json) -> String {
+    let root_uri = get_str(params, "rootUri")
+    if root_uri != null && !root_uri.is_empty() {
+        return uri_to_path(root_uri)
+    }
+    let root_path = get_str(params, "rootPath")
+    if root_path != null && !root_path.is_empty() {
+        return root_path
+    }
+    let folders = params.get("workspaceFolders")
+    if folders != null {
+        let first = folders.at(0)
+        if first != null {
+            let furi = get_str(first, "uri")
+            if furi != null && !furi.is_empty() {
+                return uri_to_path(furi)
+            }
+        }
+    }
+    return ""
+}
+
+fn last_change_text(params: Json) -> String? {
+    let changes = params.get("contentChanges")
+    if changes == null { return null }
+    var last: String? = null
+    var idx = 0
+    while true {
+        let entry = changes.at(idx)
+        if entry == null { break }
+        let txt = get_str(entry, "text")
+        if txt != null { last = txt }
+        idx += 1
+    }
+    return last
+}
+
+/// Stateful JSON-RPC LSP handler for one client session.
+pub class Server {
+    analyzer: Analyzer
+    pub var shutdown_requested: Bool
+    pub var exited: Bool
+
+    /// Constructs a fresh LSP server instance.
+    pub fn create() -> Server {
+        return Server {
+            analyzer: Analyzer.create(),
+            shutdown_requested: false,
+            exited: false,
+        }
+    }
+
+    /// Releases native resources held by this server.
+    pub fn close(self) {
+        self.analyzer.close()
+    }
+
+    fn push_all_diagnostics(self, var out: List<String>) {
+        let raw = self.analyzer.all_diagnostics()
+        let parsed = parse(raw)
+        if parsed.is_err() { return }
+        var root = Json.Null
+        match parsed {
+            Ok(v) => { root = v }
+            Err(_) => { return }
+        }
+        var idx = 0
+        while true {
+            let entry = root.at(idx)
+            if entry == null { break }
+            out.push(notification_raw("textDocument/publishDiagnostics", entry.to_string()))
+            idx += 1
+        }
+    }
+
+    /// Processes a single decoded JSON-RPC message and returns zero or more JSON bodies to write.
+    pub fn handle_message(var self, raw_body: String) -> List<String> {
+        var out: List<String> = []
+        let parsed = parse(raw_body)
+        var msg = Json.Null
+        match parsed {
+            Ok(v) => { msg = v }
+            Err(_) => {
+                out.push(error_response("null", -32700, "invalid JSON payload"))
+                return out
+            }
+        }
+
+        let id_val = msg.get("id")
+        var has_id = false
+        var id_json = "null"
+        if id_val != null {
+            has_id = true
+            id_json = id_val.to_string()
+        }
+
+        let method = get_str(msg, "method")
+        if method == null {
+            return out
+        }
+
+        var params = Json.Null
+        let p_val = msg.get("params")
+        if p_val != null { params = p_val }
+
+        if method == "initialize" {
+            let root = extract_root(params)
+            if !root.is_empty() {
+                self.analyzer.set_root(root)
+            }
+            if has_id {
+                out.push(response_raw(id_json, INITIALIZE_RESULT))
+            }
+            return out
+        }
+
+        if method == "initialized" || method == "$/cancelRequest" || method == "$/setTrace" {
+            if has_id { out.push(response_raw(id_json, "null")) }
+            return out
+        }
+
+        if method == "shutdown" {
+            self.shutdown_requested = true
+            if has_id { out.push(response_raw(id_json, "null")) }
+            return out
+        }
+
+        if method == "exit" {
+            self.exited = true
+            return out
+        }
+
+        if method == "textDocument/didOpen" {
+            let path = doc_path(params)
+            let td = params.get("textDocument")
+            if path != null && td != null {
+                let text = get_str(td, "text")
+                if text != null {
+                    self.analyzer.update_file(path, text)
+                    self.push_all_diagnostics(out)
+                }
+            }
+            return out
+        }
+
+        if method == "textDocument/didChange" {
+            let path = doc_path(params)
+            let text = last_change_text(params)
+            if path != null && text != null {
+                self.analyzer.update_file(path, text)
+                self.push_all_diagnostics(out)
+            }
+            return out
+        }
+
+        if method == "textDocument/didSave" {
+            let path = doc_path(params)
+            if path != null {
+                let text = get_str(params, "text")
+                if text != null {
+                    self.analyzer.update_file(path, text)
+                } else {
+                    self.analyzer.close_file(path)
+                }
+                self.push_all_diagnostics(out)
+            }
+            return out
+        }
+
+        if method == "textDocument/didClose" {
+            let path = doc_path(params)
+            if path != null {
+                self.analyzer.close_file(path)
+                self.push_all_diagnostics(out)
+            }
+            return out
+        }
+
+        if method == "textDocument/documentSymbol" {
+            if !has_id { return out }
+            let path = doc_path(params)
+            if path == null {
+                out.push(response_raw(id_json, "[]"))
+                return out
+            }
+            out.push(response_raw(id_json, self.analyzer.document_symbols(path)))
+            return out
+        }
+
+        if method == "textDocument/hover" {
+            if !has_id { return out }
+            let path = doc_path(params)
+            let pos = pos_line_col(params)
+            if path == null || pos == null {
+                out.push(response_raw(id_json, "null"))
+                return out
+            }
+            out.push(response_raw(id_json, self.analyzer.hover(path, pos.0, pos.1)))
+            return out
+        }
+
+        if method == "textDocument/definition" {
+            if !has_id { return out }
+            let path = doc_path(params)
+            let pos = pos_line_col(params)
+            if path == null || pos == null {
+                out.push(response_raw(id_json, "null"))
+                return out
+            }
+            out.push(response_raw(id_json, self.analyzer.definition(path, pos.0, pos.1)))
+            return out
+        }
+
+        if method == "textDocument/completion" {
+            if !has_id { return out }
+            let path = doc_path(params)
+            let pos = pos_line_col(params)
+            if path == null || pos == null {
+                out.push(response_raw(id_json, "[]"))
+                return out
+            }
+            out.push(response_raw(id_json, self.analyzer.completions(path, pos.0, pos.1)))
+            return out
+        }
+
+        if method == "textDocument/references" {
+            if !has_id { return out }
+            let path = doc_path(params)
+            let pos = pos_line_col(params)
+            if path == null || pos == null {
+                out.push(response_raw(id_json, "[]"))
+                return out
+            }
+            var include_decl = true
+            let ctx = params.get("context")
+            if ctx != null {
+                let inc = ctx.get("includeDeclaration")
+                if inc != null {
+                    let b = inc.as_bool()
+                    if b != null { include_decl = b }
+                }
+            }
+            out.push(response_raw(id_json, self.analyzer.references(path, pos.0, pos.1, include_decl)))
+            return out
+        }
+
+        if method == "textDocument/signatureHelp" {
+            if !has_id { return out }
+            let path = doc_path(params)
+            let pos = pos_line_col(params)
+            if path == null || pos == null {
+                out.push(response_raw(id_json, "null"))
+                return out
+            }
+            out.push(response_raw(id_json, self.analyzer.signature_help(path, pos.0, pos.1)))
+            return out
+        }
+
+        if has_id {
+            out.push(error_response(id_json, -32601, "method not found: ${method}"))
+        }
+        return out
+    }
+}

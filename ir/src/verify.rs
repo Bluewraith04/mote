@@ -114,8 +114,8 @@ impl<'a> Check<'a> {
             Op::Range { start, end, .. } => self.operands([start, end]),
             Op::Field { object, .. } | Op::TupleField { object, .. } | Op::IsVariant { object, .. } | Op::VariantField { object, .. } => self.operand(object),
             Op::SetField { object, value, .. } => self.operands([object, value]),
-            Op::Index { object, index } => self.operands([object, index]),
-            Op::SetIndex { object, index, value } => self.operands([object, index, value]),
+            Op::Index { object, index, .. } => self.operands([object, index]),
+            Op::SetIndex { object, index, value, .. } => self.operands([object, index, value]),
             Op::Slice { object, start, end, step, .. } => self.operands([object].into_iter().chain(start).chain(end).chain(step)),
             Op::SetSlice { object, start, end, value, .. } => self.operands([object, value].into_iter().chain(start).chain(end)),
             Op::StoreCell { cell, value } => self.operands([cell, value]),
@@ -161,7 +161,7 @@ impl<'a> Check<'a> {
                         }
                     }
                     Callee::Value(operand) => self.operand(operand),
-                    Callee::Intrinsic(_) | Callee::Native(_) => {}
+                    Callee::Intrinsic(_) | Callee::Native(_) | Callee::TraitObjMethod { .. } => {}
                 }
             }
             Op::Closure { func, captures } => self.carrier(*func, captures),

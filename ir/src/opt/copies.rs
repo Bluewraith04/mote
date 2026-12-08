@@ -70,28 +70,66 @@ fn meet(held: &mut Known, other: &Known) -> bool {
     held.len() != before
 }
 
+/// Reverse postorder of reachable blocks from `function.entry`.
+fn rpo(function: &Function) -> Vec<usize> {
+    let count = function.blocks.len();
+    let mut seen = vec![false; count];
+    let mut order = Vec::with_capacity(count);
+    let entry = function.entry.index();
+    seen[entry] = true;
+    let mut stack = vec![(entry, 0usize)];
+    let blocks = function.blocks.as_slice();
+    while let Some((idx, next_edge)) = stack.last_mut() {
+        let targets = blocks[*idx].term.targets();
+        if *next_edge < targets.len() {
+            let target = targets[*next_edge].index();
+            *next_edge += 1;
+            if !seen[target] {
+                seen[target] = true;
+                stack.push((target, 0));
+            }
+        } else {
+            order.push(*idx);
+            stack.pop();
+        }
+    }
+    order.reverse();
+    order
+}
+
 /// Replaces each read of a register by what it is known to equal; true when something changed.
 pub(super) fn propagate(function: &mut Function) -> bool {
     let count = function.blocks.len();
     let ids: Vec<_> = function.blocks.iter().map(|(id, _)| id).collect();
+    let order = rpo(function);
     let mut ins: Vec<Option<Known>> = vec![None; count];
+    let mut dirty = vec![false; count];
     ins[function.entry.index()] = Some(Known::new());
-    let mut work = vec![function.entry.index()];
-    while let Some(index) = work.pop() {
-        let mut known = ins[index].clone().expect("a queued block has a state");
-        for inst in &function.blocks[ids[index]].insts {
-            transfer(function, inst, &mut known);
-        }
-        for target in function.blocks[ids[index]].term.targets() {
-            let next = target.index();
-            match &mut ins[next] {
-                None => {
-                    ins[next] = Some(known.clone());
-                    work.push(next);
-                }
-                Some(held) => {
-                    if meet(held, &known) {
-                        work.push(next);
+    dirty[function.entry.index()] = true;
+    let mut active = true;
+    while active {
+        active = false;
+        for &index in &order {
+            if !std::mem::replace(&mut dirty[index], false) {
+                continue;
+            }
+            let mut known = ins[index].clone().expect("a dirty block has a state");
+            for inst in &function.blocks[ids[index]].insts {
+                transfer(function, inst, &mut known);
+            }
+            for target in function.blocks[ids[index]].term.targets() {
+                let next = target.index();
+                match &mut ins[next] {
+                    None => {
+                        ins[next] = Some(known.clone());
+                        dirty[next] = true;
+                        active = true;
+                    }
+                    Some(held) => {
+                        if meet(held, &known) {
+                            dirty[next] = true;
+                            active = true;
+                        }
                     }
                 }
             }

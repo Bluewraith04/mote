@@ -10,6 +10,7 @@ crate-type = ["staticlib", "rlib"]
 [features]
 # Adds the `main` of an executable, which runs the program in the object file it is linked with.
 executable = []
+testing = ["mote-heap/testing"]
 
 [dependencies]
 mote-base.workspace = true

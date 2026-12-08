@@ -148,8 +148,8 @@ fn queues_a_wake_during_compaction_is_not_lost() {
 }
 
 #[test]
-fn queues_a_seeded_run_compacts_only_when_asked_and_resumes_intact() {
-    assert_eq!(Config::seeded(1).cold_after, None);
+fn queues_a_run_compacts_only_when_asked_and_resumes_intact() {
+    let base = Config { workers: 1, slice: Duration::ZERO, cold_after: None, ..Config::new() };
     let run_one = |config: Config| {
         run(config, || {
             let result = Arc::new(Mutex::new(false));
@@ -167,8 +167,8 @@ fn queues_a_seeded_run_compacts_only_when_asked_and_resumes_intact() {
             (handled, pages > 0, intact)
         })
     };
-    assert_eq!(run_one(Config::seeded(1)), (0, true, true));
-    assert_eq!(run_one(Config { cold_after: Some(Duration::ZERO), ..Config::seeded(1) }), (1, false, true));
+    assert_eq!(run_one(base.clone()), (0, true, true));
+    assert_eq!(run_one(Config { cold_after: Some(Duration::ZERO), ..base }), (1, false, true));
 }
 
 #[test]

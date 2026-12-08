@@ -1,6 +1,6 @@
 // Raw off-heap pointers and owned 64-byte-aligned buffers for flat types.
 
-import std.error.{Error}
+import std.error.{StdError}
 import std.traits.{Closeable}
 
 extend<T> Pointer<T> {
@@ -166,7 +166,7 @@ pub class Buffer<T>: (Closeable) {
     }
 
     /// Releases the backing off-heap memory; safe to call more than once.
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         if !self.closed.swap(true) {
             let raw = self.addr.swap(0)
             self.count.store(0)
@@ -215,7 +215,7 @@ pub class Buffer<T>: (Closeable) {
         }
         let n = self.count.load()
         if index < 0 || index >= n {
-            @fault("Buffer index out of range")
+            @__index_out_of_range()
         }
         return Pointer<T>.from_address(self.addr.load() as UInt64).load(index)
     }
@@ -245,7 +245,7 @@ pub class Buffer<T>: (Closeable) {
         }
         let n = self.count.load()
         if index < 0 || index >= n {
-            @fault("Buffer index out of range")
+            @__index_out_of_range()
         }
         Pointer<T>.from_address(self.addr.load() as UInt64).store(value, index)
     }
@@ -317,5 +317,146 @@ pub class Buffer<T>: (Closeable) {
             i += 1
         }
         return out
+    }
+}
+
+/// Reusable chained off-heap bump allocator for flat (`@is_flat`) types.
+pub class Scratch: (Closeable) {
+    var slabs: List<Buffer<UInt8>>
+    var slab_index: Int
+    var offset: Int
+    closed: AtomicBool
+
+    /// Creates a scratch allocator with an initial slab of `initial_bytes`.
+    pub fn new(initial_bytes: Int = 65536) -> Scratch {
+        if initial_bytes <= 0 {
+            @fault("Scratch.new: initial_bytes must be positive")
+        }
+        var slabs: List<Buffer<UInt8>> = []
+        slabs.push(Buffer<UInt8>.alloc(initial_bytes))
+        return Scratch { slabs: slabs, slab_index: 0, offset: 0, closed: AtomicBool.new(false) }
+    }
+
+    /// Allocates space for `count` flat `T` elements, advancing or chaining slabs as needed.
+    pub fn alloc<T>(var self, count: Int = 1) -> Pointer<T> {
+        comptime if !@is_flat(T) {
+            @compile_error("Scratch.alloc requires a flat type without GC references")
+        }
+        if self.closed.load() {
+            @fault("Scratch is closed")
+        }
+        if count < 0 {
+            @fault("Scratch.alloc: negative count")
+        }
+        let align = @align_of(T)
+        let bytes = count * @size_of(T)
+        while true {
+            let slab = self.slabs[self.slab_index]
+            let aligned = (self.offset + align - 1) & ~(align - 1)
+            let end = aligned + bytes
+            if end <= slab.len() {
+                self.offset = end
+                let base = slab.as_ptr().offset(aligned)
+                return base.cast<T>()
+            }
+            if self.slab_index + 1 < self.slabs.len() {
+                self.slab_index += 1
+                self.offset = 0
+                continue
+            }
+            let next_cap = if slab.len() * 2 > bytes { slab.len() * 2 } else { bytes }
+            let alloc_cap = if next_cap < 4096 { 4096 } else { next_cap }
+            self.slabs.push(Buffer<UInt8>.alloc(alloc_cap))
+            self.slab_index += 1
+            self.offset = 0
+        }
+        return Pointer<T>.nil()
+    }
+
+    /// Allocates zero-initialized space for `count` flat `T` elements.
+    pub fn alloc_zeroed<T>(var self, count: Int = 1) -> Pointer<T> {
+        comptime if !@is_flat(T) {
+            @compile_error("Scratch.alloc_zeroed requires a flat type without GC references")
+        }
+        let p = self.alloc<T>(count)
+        if count > 0 {
+            p.zero(count)
+        }
+        return p
+    }
+
+    /// Returns a cursor bookmark for later `reset`.
+    pub fn mark(self) -> (Int, Int) {
+        if self.closed.load() {
+            @fault("Scratch is closed")
+        }
+        return (self.slab_index, self.offset)
+    }
+
+    /// Rewinds the scratch cursor to a bookmark returned by `mark`.
+    pub fn reset(var self, m: (Int, Int)) {
+        if self.closed.load() {
+            @fault("Scratch is closed")
+        }
+        let (idx, off) = m
+        if idx < 0 || idx >= self.slabs.len() || off < 0 || off > self.slabs[idx].len() {
+            @fault("Scratch.reset: invalid mark")
+        }
+        self.slab_index = idx
+        self.offset = off
+    }
+
+    /// Resets the cursor to the start while keeping allocated slabs warm for reuse.
+    pub fn clear(var self) {
+        if self.closed.load() {
+            @fault("Scratch is closed")
+        }
+        self.slab_index = 0
+        self.offset = 0
+    }
+
+    /// Returns total bytes currently used across active slabs.
+    pub fn used(self) -> Int {
+        if self.closed.load() {
+            return 0
+        }
+        var total = self.offset
+        var i = 0
+        while i < self.slab_index {
+            total += self.slabs[i].len()
+            i += 1
+        }
+        return total
+    }
+
+    /// Returns total byte capacity across all allocated slabs.
+    pub fn capacity(self) -> Int {
+        if self.closed.load() {
+            return 0
+        }
+        var total = 0
+        var i = 0
+        while i < self.slabs.len() {
+            total += self.slabs[i].len()
+            i += 1
+        }
+        return total
+    }
+
+    /// Returns true after `close` has freed all slabs.
+    pub fn is_closed(self) -> Bool {
+        return self.closed.load()
+    }
+
+    /// Frees all backing slabs; safe to call more than once.
+    pub fn close(self) -> Result<Null, StdError> {
+        if !self.closed.swap(true) {
+            var i = 0
+            while i < self.slabs.len() {
+                let _ = self.slabs[i].close()
+                i += 1
+            }
+        }
+        return Ok(null)
     }
 }

@@ -90,6 +90,7 @@ pub fn optimize_with(module: &mut Module, program: &mut Program, interner: &mut 
         let all = facts::analyze(module, program, interner);
         share::share_detached(module, &all);
     }
+
     let ids: Vec<_> = module.functions.iter().map(|(id, _)| id).collect();
     for id in ids {
         let function = &mut module.functions[id];
@@ -106,8 +107,13 @@ pub fn optimize_with(module: &mut Module, program: &mut Program, interner: &mut 
                 break;
             }
         }
-        if passes.range {
-            range::prove(function, program, interner);
+        if passes.range && range::prove(function, program, interner) {
+            if passes.dead {
+                dead::remove(function, program, interner);
+            }
+            if passes.cfg {
+                cfg::simplify(function);
+            }
         }
     }
 }

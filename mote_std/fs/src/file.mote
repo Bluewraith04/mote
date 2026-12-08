@@ -2,7 +2,7 @@
 import Closeable from std.traits
 import { Metadata, metadata_of } from ._support
 import failure from ._support
-import { fs_open, fs_close, fs_read, fs_write, fs_seek, fs_truncate, fs_fstat } from ._lib
+import { fs_stdio, fs_open, fs_close, fs_read, fs_write, fs_seek, fs_truncate, fs_fstat } from ._lib
 
 let READ_ONLY = 0
 let WRITE_ONLY = 1
@@ -22,41 +22,83 @@ pub enum Origin {
 pub class File: (Closeable) {
     fd: AtomicInt
     path: String
+    owned: Bool
 
-    fn at(path: String, flags: Int, mode: Int) -> Result<File, Error> {
+    fn at(path: String, flags: Int, mode: Int) -> Result<File, StdError> {
         let fd = fs_open(path, flags, mode)
         if fd < 0 { return Err(failure(fd, path)) }
-        return Ok(File { fd: AtomicInt(fd), path: path })
+        return Ok(File { fd: AtomicInt(fd), path: path, owned: true })
+    }
+
+    /// Standard input binary stream handle (`close()` detaches handle without closing fd 0).
+    pub fn stdin() -> Result<File, StdError> {
+        let fd = fs_stdio(0)
+        if fd < 0 { return Err(failure(fd, "<stdin>")) }
+        return Ok(File { fd: AtomicInt(fd), path: "<stdin>", owned: false })
+    }
+
+    /// Standard output binary stream handle (`close()` detaches handle without closing fd 1).
+    pub fn stdout() -> Result<File, StdError> {
+        let fd = fs_stdio(1)
+        if fd < 0 { return Err(failure(fd, "<stdout>")) }
+        return Ok(File { fd: AtomicInt(fd), path: "<stdout>", owned: false })
+    }
+
+    /// Standard error binary stream handle (`close()` detaches handle without closing fd 2).
+    pub fn stderr() -> Result<File, StdError> {
+        let fd = fs_stdio(2)
+        if fd < 0 { return Err(failure(fd, "<stderr>")) }
+        return Ok(File { fd: AtomicInt(fd), path: "<stderr>", owned: false })
     }
 
     /// Opens an existing file for reading.
-    pub fn open(path: String) -> Result<File, Error> { return File.at(path, READ_ONLY, 0) }
+    pub fn open(path: String) -> Result<File, StdError> { return File.at(path, READ_ONLY, 0) }
 
     /// Creates the file or empties it, for writing.
-    pub fn create(path: String) -> Result<File, Error> { return File.at(path, WRITE_ONLY + CREATE + TRUNCATE, 420) }
+    pub fn create(path: String) -> Result<File, StdError> { return File.at(path, WRITE_ONLY + CREATE + TRUNCATE, 420) }
 
     /// Creates the file, which must not exist, for writing.
-    pub fn create_new(path: String) -> Result<File, Error> { return File.at(path, WRITE_ONLY + CREATE + EXCLUSIVE, 420) }
+    pub fn create_new(path: String) -> Result<File, StdError> { return File.at(path, WRITE_ONLY + CREATE + EXCLUSIVE, 420) }
 
     /// Opens the file for writing at its end, creating it when it is missing.
-    pub fn append(path: String) -> Result<File, Error> { return File.at(path, WRITE_ONLY + CREATE + APPEND, 420) }
+    pub fn append(path: String) -> Result<File, StdError> { return File.at(path, WRITE_ONLY + CREATE + APPEND, 420) }
 
     /// Reads up to `buffer.len()` bytes into the start of `buffer`; gives the count, 0 at the end of the file.
-    pub fn read_into(self, buffer: [UInt8]) -> Result<Int, Error> {
+    pub fn read_into(self, buffer: [UInt8]) -> Result<Int, StdError> {
         let count = fs_read(self.fd.load(), buffer, buffer.len())
         if count < 0 { return Err(failure(count, self.path)) }
         return Ok(count)
     }
 
     /// Up to `count` bytes; fewer at the end of the file and none after it.
-    pub fn read(self, count: Int) -> Result<[UInt8], Error> {
+    pub fn read(self, count: Int) -> Result<[UInt8], StdError> {
         let buffer: [UInt8] = [0; count]
         let got = self.read_into(buffer)?
         return Ok(buffer.slice(0, got).to_array())
     }
 
+    /// Reads exactly `count` bytes across short reads, failing on premature EOF.
+    pub fn read_exact(self, count: Int) -> Result<[UInt8], StdError> {
+        if count < 0 { return Err(StdError.new(ErrorKind.InvalidData, "${self.path}: negative count")) }
+        if count == 0 { return Ok([]) }
+        var out: [UInt8] = [0; count]
+        var offset = 0
+        while offset < count {
+            let need = count - offset
+            let chunk: [UInt8] = [0; need]
+            let got = fs_read(self.fd.load(), chunk, need)
+            if got < 0 { return Err(failure(got, self.path)) }
+            if got == 0 { return Err(StdError.new(ErrorKind.Other, "${self.path}: unexpected end of file")) }
+            for k in 0..got {
+                out[offset + k] = chunk[k]
+            }
+            offset += got
+        }
+        return Ok(out)
+    }
+
     /// Every byte from the position to the end.
-    pub fn read_all(self) -> Result<[UInt8], Error> {
+    pub fn read_all(self) -> Result<[UInt8], StdError> {
         var all: List<UInt8> = []
         let buffer: [UInt8] = [0; 65536]
         while true {
@@ -70,24 +112,24 @@ pub class File: (Closeable) {
     }
 
     /// Every byte from the position to the end as text; an error when it is not UTF-8.
-    pub fn read_string(self) -> Result<String, Error> {
+    pub fn read_string(self) -> Result<String, StdError> {
         let text = String.from_bytes(self.read_all()?)
-        if text == null { return Err(Error.new(ErrorKind.InvalidData, "${self.path}: not valid UTF-8")) }
+        if text == null { return Err(StdError.new(ErrorKind.InvalidData, "${self.path}: not valid UTF-8")) }
         return Ok(text)
     }
 
     /// Writes all of `bytes`.
-    pub fn write(self, bytes: [UInt8]) -> Result<Null, Error> {
+    pub fn write(self, bytes: [UInt8]) -> Result<Null, StdError> {
         let code = fs_write(self.fd.load(), bytes, bytes.len())
         if code < 0 { return Err(failure(code, self.path)) }
         return Ok(null)
     }
 
     /// Writes the text.
-    pub fn write_string(self, text: String) -> Result<Null, Error> { return self.write(text.bytes()) }
+    pub fn write_string(self, text: String) -> Result<Null, StdError> { return self.write(text.bytes()) }
 
     /// Moves the position and gives the new one, counted from the start.
-    pub fn seek(self, offset: Int, origin: Origin) -> Result<Int, Error> {
+    pub fn seek(self, offset: Int, origin: Origin) -> Result<Int, StdError> {
         let whence = match origin {
             Start => 0
             Current => 1
@@ -99,14 +141,14 @@ pub class File: (Closeable) {
     }
 
     /// Cuts or extends the file to `size` bytes.
-    pub fn truncate(self, size: Int) -> Result<Null, Error> {
+    pub fn truncate(self, size: Int) -> Result<Null, StdError> {
         let code = fs_truncate(self.fd.load(), size)
         if code < 0 { return Err(failure(code, self.path)) }
         return Ok(null)
     }
 
     /// The size, kind and times of the open file.
-    pub fn metadata(self) -> Result<Metadata, Error> {
+    pub fn metadata(self) -> Result<Metadata, StdError> {
         let fields: [Int] = [0; 4]
         let code = fs_fstat(self.fd.load(), fields)
         if code < 0 { return Err(failure(code, self.path)) }
@@ -114,17 +156,19 @@ pub class File: (Closeable) {
     }
 
     /// Closes the file; the descriptor is taken first, so a second close is an error and never closes another file.
-    pub fn close(self) -> Result<Null, Error> {
+    pub fn close(self) -> Result<Null, StdError> {
         let fd = self.fd.swap(-1)
-        if fd < 0 { return Err(Error.new(ErrorKind.Other, "${self.path}: already closed")) }
-        let code = fs_close(fd)
-        if code < 0 { return Err(failure(code, self.path)) }
+        if fd < 0 { return Err(StdError.new(ErrorKind.Other, "${self.path}: already closed")) }
+        if self.owned {
+            let code = fs_close(fd)
+            if code < 0 { return Err(failure(code, self.path)) }
+        }
         return Ok(null)
     }
 }
 
 /// Every byte of a file.
-pub fn read_bytes(path: String) -> Result<[UInt8], Error> {
+pub fn read_bytes(path: String) -> Result<[UInt8], StdError> {
     let file = File.open(path)?
     let bytes = file.read_all()
     file.close()?
@@ -132,7 +176,7 @@ pub fn read_bytes(path: String) -> Result<[UInt8], Error> {
 }
 
 /// A file as text; an error when it is not UTF-8.
-pub fn read_string(path: String) -> Result<String, Error> {
+pub fn read_string(path: String) -> Result<String, StdError> {
     let file = File.open(path)?
     let text = file.read_string()
     file.close()?
@@ -140,7 +184,7 @@ pub fn read_string(path: String) -> Result<String, Error> {
 }
 
 /// Replaces the contents of a file, creating it when it is missing.
-pub fn write_bytes(path: String, bytes: [UInt8]) -> Result<Null, Error> {
+pub fn write_bytes(path: String, bytes: [UInt8]) -> Result<Null, StdError> {
     let file = File.create(path)?
     let written = file.write(bytes)
     file.close()?
@@ -148,12 +192,12 @@ pub fn write_bytes(path: String, bytes: [UInt8]) -> Result<Null, Error> {
 }
 
 /// Replaces the contents of a file with the text.
-pub fn write_string(path: String, text: String) -> Result<Null, Error> {
+pub fn write_string(path: String, text: String) -> Result<Null, StdError> {
     return write_bytes(path, text.bytes())
 }
 
 /// Adds bytes to the end of a file, creating it when it is missing.
-pub fn append_bytes(path: String, bytes: [UInt8]) -> Result<Null, Error> {
+pub fn append_bytes(path: String, bytes: [UInt8]) -> Result<Null, StdError> {
     let file = File.append(path)?
     let written = file.write(bytes)
     file.close()?
@@ -161,7 +205,7 @@ pub fn append_bytes(path: String, bytes: [UInt8]) -> Result<Null, Error> {
 }
 
 /// Adds the text to the end of a file.
-pub fn append_string(path: String, text: String) -> Result<Null, Error> {
+pub fn append_string(path: String, text: String) -> Result<Null, StdError> {
     return append_bytes(path, text.bytes())
 }
 

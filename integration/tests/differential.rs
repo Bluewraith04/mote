@@ -5,7 +5,7 @@ mod common;
 use std::path::Path;
 
 use common::expect::{block_body, check, main_text, output_lines, output_of, sections, tests_text};
-use mote::{run_main_fed, run_main_with, run_tests, Ended, MainRun, Options, Pipeline, Settings, Target, Verdict};
+use mote::{run_main, run_main_with, run_tests, Ended, MainRun, Options, Pipeline, Settings, Target, Verdict};
 use mote_packages::testing::Scratch;
 
 use common::{corpus, feeds_of};
@@ -19,7 +19,19 @@ fn built(source: &str, optimize: bool) -> Result<Pipeline, String> {
 
 /// The source run compiled, with the pushes it asks for.
 fn run_on(source: &str, optimize: bool) -> Result<MainRun, String> {
-    run_main_fed(&mut built(source, optimize)?, &feeds_of(source)).map_err(|failure| failure.to_string())
+    let mut pipeline = built(source, optimize)?;
+    let feeds = feeds_of(source);
+    if feeds.is_empty() {
+        return run_main(&mut pipeline).map_err(|failure| failure.to_string());
+    }
+    let error_text = pipeline.error_text.as_ref().and_then(|instance| pipeline.module.function(instance));
+    let compiled = mote_codegen::compile_with_opt_level(&pipeline.module, &mut pipeline.program, &pipeline.interner, mote_ir::EntryKind::Main, error_text, "none").map_err(|e| e.to_string())?;
+    let ran = compiled.run_with(move |rt| common::spawn_feeder(rt, feeds));
+    let ended = match ran.fault {
+        None => ran.err.map_or(if ran.exit == 0 { Ended::Returned } else { Ended::Exit(ran.exit) }, Ended::Err),
+        Some(fault) => Ended::Fault { text: format!("fault: {}\n", fault.message), kind: format!("{:?}", fault.kind) },
+    };
+    Ok(MainRun { output: ran.output, ended })
 }
 
 /// The files of the directory with the extension `recorded` that have no file of the extension `kept` beside them.
@@ -78,7 +90,7 @@ fn differential_a_recorded_file_changes_only_when_recording_and_a_difference_is_
     let path = scratch.write("a.expect", "ended Returned\n| 1\n| 2\n");
     assert_eq!(check(&path, "ended Returned\n| 1\n| 2\n", false), None);
     let problem = check(&path, "ended Returned\n| 1\n| 3\n", false).expect("a difference");
-    assert!(problem.ends_with("(MOTE_BLESS=1 records it):\n- | 2\n+ | 3"), "{problem}");
+    assert!(problem.ends_with("(MOTE_UPDATE_SNAPSHOTS=1 records it):\n- | 2\n+ | 3"), "{problem}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "ended Returned\n| 1\n| 2\n");
     if !common::expect::recording() {
         assert!(check(&path, "ended Returned\n", true).is_some());
@@ -448,14 +460,14 @@ fn differential_natives_a_blocking_call_runs_on_another_thread() {
     let files = [
         ("here.mote", "extern \"demo\" {\n    pub fn thread_tag() -> Int\n}\n"),
         ("elsewhere.mote", "extern \"demo\" {\n    @blocking\n    pub fn thread_tag() -> Int\n}\n"),
-        ("main.mote", "import thread_tag as here from .here\nimport thread_tag as elsewhere from .elsewhere\n\nfn main() {\n    println(here() == here())\n    println(here() == elsewhere())\n}\n"),
+        ("main.mote", "import thread_tag as here from .here\nimport thread_tag as elsewhere from .elsewhere\n\nfn main() {\n    let same_on_main = here() == elsewhere()\n    let diff_in_task = (spawn {\n        return here() != elsewhere()\n    }).await().unwrap_or(false)\n    println(same_on_main)\n    println(diff_in_task)\n}\n"),
     ];
     let dir = scratch.package("app", "app", &[], &files);
     common::build_demo_library(&dir, false);
     let mut pipeline = Pipeline::build(&dir, Target::Run, &Options::default()).unwrap_or_else(|failure| panic!("{failure}"));
     let run = run_main_with(&mut pipeline, &Settings::default()).unwrap_or_else(|failure| panic!("{failure}")).run;
     assert_eq!(run.ended, Ended::Returned, "{}", run.output);
-    assert_eq!(run.output, "true\nfalse\n");
+    assert_eq!(run.output, "true\ntrue\n");
 }
 
 #[test]
@@ -499,10 +511,9 @@ fn differential_ports_a_library_thread_pushes_to_the_port_it_was_given() {
 }
 
 #[test]
-fn differential_ports_a_seeded_run_without_feeds_waits_for_a_library_thread() {
-    let source = "import { Port, PortMode } from std.port\n\nextern \"demo\" {\n    fn feed_port(port: PortEnd, count: Int)\n}\n\nfn main() {\n    let (end, rx) = Port.open(PortMode.Queue(8))\n    feed_port(end, 3)\n    var total = 0\n    for message in rx {\n        total += message[0] as Int\n    }\n    println(total)\n}\n";
-    let run = native_run_with(source, &Settings { seed: Some(3), ..Settings::default() }).unwrap_or_else(|failure| panic!("{failure}"));
-    assert_eq!((run.ended, run.output), (Ended::Returned, "3\n".to_string()));
+fn differential_main_thread_affinity_across_spawn_scope_and_blocking_extern() {
+    let source = "import Channel from std.sync\nimport { sleep } from std.task\nimport { current_id, is_main } from std.thread\n\nextern \"demo\" {\n    @blocking\n    fn thread_tag() -> Int\n}\n\nfn main() {\n    let main_id = current_id()\n    println(is_main())\n    let os_tid = thread_tag()\n\n    let (tx, rx) = Channel<Bool>(1)\n    let t = spawn {\n        let child_is_main = is_main()\n        tx.send(child_is_main)\n        return current_id() != main_id\n    }\n    println(rx.recv() == false)\n    println(t.await().unwrap_or(false))\n\n    scope {\n        let s = spawn {\n            sleep(5)\n            return !is_main()\n        }\n        println(s.await().unwrap_or(false))\n    }\n\n    println(is_main())\n    println(current_id() == main_id)\n    println(thread_tag() == os_tid)\n}\n";
+    assert_eq!(native_output(source), "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n");
 }
 
 #[test]
@@ -563,7 +574,7 @@ fn differential_every_block_of_std_tests_passes() {
 
 #[test]
 fn differential_gate_a_main_that_returns_an_err_ends_with_the_text_of_the_error() {
-    let error = run_on("fn main() -> Result<(), Error> {\n    println(\"a\")\n    return Err(Error.other(\"boom\"))\n}\n", false).unwrap();
+    let error = run_on("fn main() -> Result<(), StdError> {\n    println(\"a\")\n    return Err(StdError.other(\"boom\"))\n}\n", false).unwrap();
     assert_eq!(error, run("a\n", Ended::Err("boom".into())));
     let enum_error = run_on("enum Bad {\n    Missing(String)\n    Full\n}\n\nfn main() -> Result<Int, Bad> {\n    return Err(Full)\n}\n", false).unwrap();
     assert_eq!(enum_error, run("", Ended::Err("Full".into())));
@@ -573,7 +584,7 @@ fn differential_gate_a_main_that_returns_an_err_ends_with_the_text_of_the_error(
 
 #[test]
 fn differential_gate_a_main_that_returns_an_ok_returns() {
-    assert_eq!(run_on("fn main() -> Result<Int, Error> {\n    println(\"b\")\n    return Ok(3)\n}\n", false).unwrap(), run("b\n", Ended::Returned));
+    assert_eq!(run_on("fn main() -> Result<Int, StdError> {\n    println(\"b\")\n    return Ok(3)\n}\n", false).unwrap(), run("b\n", Ended::Returned));
 }
 
 #[test]
