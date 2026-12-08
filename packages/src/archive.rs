@@ -30,7 +30,7 @@ fn fail(file: &str, message: impl Into<String>) -> PackageError {
     PackageError { file: file.to_string(), line: 0, key: String::new(), message: message.into() }
 }
 
-/// The files below `dir` as (path with `/`, file), in path order; the top-level `target` and `deps` and every name that starts with `.` are left out.
+/// The files below `dir` as (path with `/`, file), in path order; the top-level `target` and `deps`, the native crate's `rust/target`, and every name that starts with `.` are left out.
 fn files_of(dir: &Path, rel: &str, found: &mut Vec<(String, PathBuf)>, depth: usize) -> Result<(), PackageError> {
     if depth > 64 {
         return Err(fail(&shown(dir), "nested deeper than 64 directories"));
@@ -39,7 +39,7 @@ fn files_of(dir: &Path, rel: &str, found: &mut Vec<(String, PathBuf)>, depth: us
     paths.sort();
     for path in paths {
         let name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| fail(&shown(&path), "not a UTF-8 name"))?;
-        if name.starts_with('.') || (rel.is_empty() && (name == "target" || name == "deps")) {
+        if name.starts_with('.') || (rel.is_empty() && (name == "target" || name == "deps")) || (rel == "rust/" && name == "target") {
             continue;
         }
         let kind = fs::symlink_metadata(&path).map_err(|error| fail(&shown(&path), format!("cannot read: {error}")))?.file_type();
@@ -299,9 +299,11 @@ mod tests {
         scratch.write("pane/.git/config", "git");
         scratch.write("pane/.gitignore", "target");
         scratch.write("pane/src/target/keep.mote", "inner");
+        scratch.write("pane/rust/Cargo.toml", "[package]");
+        scratch.write("pane/rust/target/release/libpane.rlib", "build");
         let out = scratch.path("out");
         unpack(&pack(&dir).unwrap().bytes, &out).unwrap();
-        assert_eq!(names_in(&out), ["mote.toml", "src/lib.mote", "src/target/keep.mote"]);
+        assert_eq!(names_in(&out), ["mote.toml", "rust/Cargo.toml", "src/lib.mote", "src/target/keep.mote"]);
     }
 
     #[test]

@@ -89,7 +89,7 @@ mote pkg remove markdown@1.2.0
 * A cached package may depend on other cached packages by version, not by path.
 * Requirements are caret requirements: `1.2.3` and `^1.2.3` accept `>=1.2.3, <2.0.0`; `0.2.3` accepts `>=0.2.3, <0.3.0`; `=1.2.3` accepts only `1.2.3`.
 * `mote.lock`, beside `mote.toml`, records the exact version and the sha256 of the archive of each cached package a build uses. Builds keep a locked version while the requirement accepts it, and fail when the cached archive differs from the one locked. `mote run`, `build`, `test`, `check`, `add` and `remove` keep the file up to date; commit it.
-* `mote package` produces a reproducible `target/<name>-<version>.zip` (`-<triple>` added when `lib/<triple>/` exists for this platform), leaving out the top-level `target/` and `deps/`, dot-files, and symlinks.
+* `mote package` produces a reproducible `target/<name>-<version>.zip` (`-<triple>` added when `lib/<triple>/` exists for this platform), leaving out the top-level `target/` and `deps/`, `rust/target/`, dot-files, and symlinks.
 * Unpacking strips a single top-level directory (as `git archive --prefix` and GitHub make) and rejects path traversal, links, a missing top-level `mote.toml`, more than 20,000 files, and more than 512 MiB unpacked.
 
 ### Standard Library Modules
