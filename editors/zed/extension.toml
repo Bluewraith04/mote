@@ -8,7 +8,7 @@ repository = "https://github.com/Bluewraith04/mote"
 
 [grammars.mote]
 repository = "https://github.com/Bluewraith04/mote"
-rev = "cb08262cd4815872b18260928eb1210c2e50f1e5"
+rev = "8e90a1ef22525a2239d39db92a1d8fff1ce49105"
 path = "editors/tree-sitter-mote"
 
 [language_servers.mote-lsp]
