@@ -329,7 +329,8 @@ fn array_methods_and_mut_span_enforce_domain_and_mutability() {
 
 #[test]
 fn is_flat_and_off_heap_types_reject_gc_references() {
-    let ok = "import std.mem.{Buffer}
+    let ok = "import std.mem
+import std.mem.{Buffer}
 struct FlatVec {
     x: Float
     y: Float
@@ -340,22 +341,34 @@ fn main() {
     @compile_assert(@is_flat(Pointer<Int>), \"Pointer<Int>\")
     @compile_assert(!@is_flat(String), \"String\")
     @compile_assert(!@is_flat([Int]), \"array\")
-    let p = Pointer<FlatVec>.alloc(2)
-    p.free()
-    var b = Buffer<Int>.alloc(2)
+    let p = mem.alloc<FlatVec>(2)
+    mem.free(p)
+    var b = Buffer<Int>.uninit(2)
     let _ = b.close()
 }";
     assert_eq!(run(ok), Vec::<String>::new());
 
     for snippet in [
-        "fn main() { let p = Pointer<String>.alloc(4) }",
-        "import std.mem.{Buffer}\nfn main() { let b = Buffer<String>.alloc(4) }",
-        "import std.mem.{Buffer}\nfn main() { let b = Buffer<List<Int>>.alloc(4) }",
-        "import std.mem.{Buffer}\nclass Boxed { var n: Int }\nfn main() { let b = Buffer<Boxed>.alloc(4) }",
-        "import std.mem.{Buffer}\nenum Tree { Leaf, Node(Tree, Tree) }\nfn main() { let b = Buffer<Tree>.alloc(4) }",
+        "import std.mem\nfn main() { let p = mem.alloc<String>(4) }",
+        "import std.mem.{Buffer}\nfn main() { let b = Buffer<String>.uninit(4) }",
+        "import std.mem.{Buffer}\nfn main() { let b = Buffer<List<Int>>.uninit(4) }",
+        "import std.mem.{Buffer}\nclass Boxed { var n: Int }\nfn main() { let b = Buffer<Boxed>.uninit(4) }",
+        "import std.mem.{Buffer}\nenum Tree { Leaf, Node(Tree, Tree) }\nfn main() { let b = Buffer<Tree>.uninit(4) }",
     ] {
         let errs = run(snippet);
         assert!(errs.iter().any(|e| e.contains("flat")), "expected flat error for {snippet:?}, got {errs:?}");
+    }
+}
+
+#[test]
+fn pointer_has_no_allocation_methods() {
+    for snippet in [
+        "fn main() { let p = Pointer<Int>.alloc(4) }",
+        "fn main() { let p = Pointer<Int>.nil()\n p.free() }",
+        "fn main() { let p = Pointer<Int>.nil()\n let q = p.realloc(2) }",
+    ] {
+        let errs = run(snippet);
+        assert!(errs.iter().any(|e| e.contains("no method")), "expected no-method error for {snippet:?}, got {errs:?}");
     }
 }
 

@@ -100,7 +100,7 @@ pub class Device: (Closeable) {
 
     pub fn adapter_name(self) -> String {
         if self.closed.load() { return "" }
-        let buf = Buffer<UInt8>.alloc(512)
+        let buf = Buffer<UInt8>.uninit(512)
         let len = prism_device_adapter_name(self.handle, buf.as_ptr(), buf.len())
         var out = ""
         if len > 0 {

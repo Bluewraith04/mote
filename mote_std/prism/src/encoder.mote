@@ -346,7 +346,7 @@ pub class CommandEncoder: (Closeable) {
     pub fn submit_and_read_texture(self, tex: Texture) -> Result<[UInt8], StdError> {
         if self.closed.load() { return Err(StdError.other("CommandEncoder is closed")) }
         let n = tex.width() * tex.height() * 4
-        let buf = Buffer<UInt8>.alloc(n)
+        let buf = Buffer<UInt8>.uninit(n)
         let rc = prism_encoder_submit_and_read_texture(self.dev_handle, self.handle, tex.raw(), buf.as_ptr(), n)
         if rc < 0 {
             let _ = buf.close()

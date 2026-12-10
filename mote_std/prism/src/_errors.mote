@@ -4,7 +4,7 @@ import std.mem.Buffer
 import { prism_last_error } from ._lib
 
 pub fn last_error(prefix: String) -> StdError {
-    let buf = Buffer<UInt8>.alloc(4096)
+    let buf = Buffer<UInt8>.uninit(4096)
     let len = prism_last_error(buf.as_ptr(), buf.len())
     var msg = ""
     if len > 0 {

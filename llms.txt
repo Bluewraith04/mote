@@ -98,7 +98,7 @@ fn dump_fields<T>(val: T) {
 }
 
 fn fill_floats(n: Int) {
-    with guard = Buffer<Float32>.alloc(n) {
+    with guard = Buffer<Float32>.uninit(n) {
         var buf = guard
         let p = buf.as_ptr()
         for i in 0..n {

@@ -1,6 +1,7 @@
 // Tests for Pointer<T>, Buffer<T>, @is_flat, path-first imports, and Buffer views.
 import std.test.{assert, assert_eq}
-import std.mem.*
+import std.mem
+import std.mem.{Buffer}
 
 struct Vec2 {
     x: Float
@@ -29,12 +30,12 @@ test "comptime @is_flat classifies flat vs GC reference types" {
     assert(!@is_flat(Vec2) == false, "double check Vec2")
 }
 
-test "Pointer<T> low-level alloc, alignment, indexing, realloc, copy, zero, cast, and free" {
+test "mem.alloc/resize/free with Pointer<T> alignment, indexing, copy, zero, and cast" {
     let nil_ptr = Pointer<Int>.nil()
     assert(nil_ptr.is_null(), "nil is null")
-    nil_ptr.free()
+    mem.free(nil_ptr)
 
-    var p = Pointer<Int>.alloc(4)
+    var p = mem.alloc<Int>(4)
     assert(!p.is_null(), "alloc returns non-null")
     assert(p.address % (64 as UInt64) == (0 as UInt64), "64-byte SIMD aligned")
 
@@ -50,8 +51,8 @@ test "Pointer<T> low-level alloc, alignment, indexing, realloc, copy, zero, cast
     let same = Pointer<Int>.from_address(p.address)
     assert_eq(same.load(3), 400)
 
-    p = p.realloc(6)
-    assert(p.address % (64 as UInt64) == (0 as UInt64), "realloc preserves 64-byte alignment")
+    p = mem.resize(p, 6)
+    assert(p.address % (64 as UInt64) == (0 as UInt64), "resize preserves 64-byte alignment")
     assert_eq(p[0], 100)
     assert_eq(p[3], 400)
     p[4] = 500
@@ -74,21 +75,21 @@ test "Pointer<T> low-level alloc, alignment, indexing, realloc, copy, zero, cast
     assert_eq(raw_bytes.address, p.address)
     assert_eq(raw_bytes.load(0), 100 as UInt8)
 
-    p = p.realloc(2)
+    p = mem.resize(p, 2)
     assert_eq(p[0], 100)
     assert_eq(p[1], 100)
-    p.free()
+    mem.free(p)
 
-    var pts = Pointer<Vec2>.alloc(2)
+    var pts = mem.alloc<Vec2>(2)
     pts[0] = Vec2 { x: 1.5, y: 2.5 }
     pts[1] = Vec2 { x: -3.0, y: 4.0 }
     assert_eq(pts.offset(1).load().x, -3.0)
     assert_eq(pts.load(0).y, 2.5)
-    pts.free()
+    mem.free(pts)
 }
 
 test "Buffer<T> lifecycle, operations, with Closeable, and Span/MutSpan integration" {
-    let empty = Buffer<Int>.alloc(0)
+    let empty = Buffer<Int>.uninit(0)
     assert_eq(empty.len(), 0)
     assert(empty.is_empty(), "empty buffer")
     assert_eq(empty.close().is_ok(), true)
@@ -133,12 +134,12 @@ test "Buffer<T> lifecycle, operations, with Closeable, and Span/MutSpan integrat
         }
         assert_eq(loop_acc, 248)
 
-        buf.realloc(6)
+        buf.resize(6)
         buf[4] = 50
         buf[5] = 60
         assert_eq(buf.len(), 6)
 
-        var src = Buffer<Int>.alloc(6)
+        var src = Buffer<Int>.uninit(6)
         src.fill(7)
         buf.copy_from(src)
         assert(buf.to_array() == [7, 7, 7, 7, 7, 7], "copy_from")

@@ -331,7 +331,7 @@ fn fixed_array_index_eliminates_check_only_within_length() {
 
 #[test]
 fn pointer_null_check_is_eliminated_after_positive_alloc_or_guard_or_dominator() {
-    let alloc_loop = described("import std.mem\nfn main() {\n let n = 8\n let p = Pointer<Int>.alloc(n)\n var i = 0\n while i < n {\n p.store(i, i)\n i += 1\n }\n p.free()\n}");
+    let alloc_loop = described("import std.mem\nfn main() {\n let n = 8\n let p = mem.alloc<Int>(n)\n var i = 0\n while i < n {\n p.store(i, i)\n i += 1\n }\n mem.free(p)\n}");
     assert!(alloc_loop.contains("ptr_store_nonnull"), "{alloc_loop}");
     assert!(!alloc_loop.contains("ptr_store("), "{alloc_loop}");
 

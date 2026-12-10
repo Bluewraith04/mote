@@ -5,7 +5,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
+use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter};
 
 use crate::manifest::{Manifest, PackageError};
 use crate::package::shown;
@@ -55,7 +55,7 @@ fn files_of(dir: &Path, rel: &str, found: &mut Vec<(String, PathBuf)>, depth: us
     Ok(())
 }
 
-/// Packs the package in `dir`: its files in path order with a fixed time, so the same files make the same bytes.
+/// Packs the package in `dir`: its files in path order with a fixed time and a fixed origin system, so the same files make the same bytes on every platform.
 pub fn pack(dir: &Path) -> Result<Packed, PackageError> {
     let manifest = Manifest::read(&dir.join("mote.toml"))?;
     let mut files = Vec::new();
@@ -63,7 +63,7 @@ pub fn pack(dir: &Path) -> Result<Packed, PackageError> {
     if files.len() > MAX_ENTRIES {
         return Err(fail(&shown(dir), format!("more than {MAX_ENTRIES} files")));
     }
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).last_modified_time(DateTime::default()).unix_permissions(0o644);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).last_modified_time(DateTime::default()).unix_permissions(0o644).system(System::Unix);
     let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
     let mut total = 0u64;
     for (rel, path) in &files {
@@ -304,6 +304,16 @@ mod tests {
         let out = scratch.path("out");
         unpack(&pack(&dir).unwrap().bytes, &out).unwrap();
         assert_eq!(names_in(&out), ["mote.toml", "rust/Cargo.toml", "src/lib.mote", "src/target/keep.mote"]);
+    }
+
+    #[test]
+    fn archive_names_unix_as_the_origin_of_every_entry_on_every_platform() {
+        let scratch = Scratch::new();
+        let dir = scratch.package("pane", "pane", &[], &[("lib.mote", "a")]);
+        let bytes = pack(&dir).unwrap().bytes;
+        // A central directory header is `PK 1 2`, then the version made by, whose high byte is the origin system (3 is Unix).
+        let origins: Vec<u8> = bytes.windows(6).filter(|at| at[..4] == *b"PK\x01\x02").map(|at| at[5]).collect();
+        assert_eq!(origins, [3, 3]);
     }
 
     #[test]

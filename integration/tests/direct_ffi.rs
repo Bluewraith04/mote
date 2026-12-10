@@ -109,7 +109,7 @@ fn main() {
     let old = mutate_packet(p)
     println("old=${old} tag=${p.tag} count=${p.count} weight=${p.weight} f1=${p.flags[1]}")
 
-    with buf = Buffer<Packet>.alloc(1) {
+    with buf = Buffer<Packet>.uninit(1) {
         let ptr = buf.as_ptr()
         ptr.store(p, 0)
         let s1 = read_packet_ptr(ptr, null)
@@ -220,7 +220,7 @@ fn main() {
     let direct: extern "C" fn(Int32, Int32) -> Int32 = |x, y| x + y
     let r3 = direct(5i32, 6i32)
 
-    with buf = Buffer<Int32>.alloc(4) {
+    with buf = Buffer<Int32>.uninit(4) {
         let ptr = buf.as_ptr()
         ptr.store(4i32, 0)
         ptr.store(1i32, 1)

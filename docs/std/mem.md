@@ -1,6 +1,15 @@
 # `std.mem` & `std.types`
 
-Manual off-heap memory operations on `Pointer<T>` and owned `Closeable` off-heap `Buffer<T>` containers. Element operations require `@is_flat(T)` so GC-managed references cannot live outside the collector.
+Off-heap memory for flat types. Each item has one role:
+
+| Item | Role |
+|---|---|
+| `Pointer<T>` | a non-owning address; reads, writes, and arithmetic, never allocation |
+| `mem.alloc` / `mem.resize` / `mem.free` | the manual, unchecked allocator; returns and takes `Pointer<T>` |
+| `Buffer<T>` | an owned, bounds-checked, `Closeable` block; the default choice |
+| `Scratch` | an arena; its pointers live until `reset`, `clear`, or `close` |
+
+Element operations require `@is_flat(T)` so GC-managed references cannot live outside the collector.
 
 ```mote,ignore
 import std.mem.Buffer
@@ -9,9 +18,30 @@ with buf = Buffer<Float>.zeroed(64) {
 }
 ```
 
+## Manual allocation
+
+Call these qualified (`import std.mem`, then `mem.alloc<T>(n)`). Nothing tracks the block: free it once, and do not use it after.
+
+#### `alloc<T>(count: Int) -> Pointer<T>`
+Allocates `>= 64`-byte-aligned off-heap uninitialized memory for `count` flat `T` elements (requires `@is_flat(T)`). Faults on `count < 0` or OOM; `count == 0` returns null.
+
+#### `resize<T>(ptr: Pointer<T>, count: Int) -> Pointer<T>`
+Resizes a block from `alloc`/`resize` to `count` elements, preserving overlapping data and freeing the old block (requires `@is_flat(T)`). Faults on negative count or OOM; `0` frees `ptr` and returns null.
+
+#### `free<T>(ptr: Pointer<T>)`
+Releases a block from `alloc` or `resize` (no-op for null).
+
+```mote,ignore
+import std.mem
+var p = mem.alloc<Int>(4)
+p[0] = 1
+p = mem.resize(p, 8)
+mem.free(p)
+```
+
 ## `Pointer<T>(address: UInt64)`
 
-Universal 1-word value type holding an untracked 64-bit address (`pub address: UInt64`). Note: `std.types` is an empty compatibility module retained for legacy imports (`Pointer` itself is in the prelude).
+Universal 1-word value type holding an untracked 64-bit address (`pub address: UInt64`). It never owns, allocates, or frees memory. Note: `std.types` is an empty compatibility module retained for legacy imports (`Pointer` itself is in the prelude).
 
 * `address: UInt64` — raw unsigned integer memory address.
 
@@ -24,17 +54,6 @@ Constructs a `Pointer<T>` from an integer address.
 
 #### `is_null(self) -> Bool`
 Returns `true` when `self.address == 0`.
-
-#### `Pointer.alloc<T>(count: Int) -> Pointer<T>`
-Allocates `>= 64`-byte-aligned off-heap uninitialized memory for `count` flat `T` elements (requires `@is_flat(T)`). Faults on `count < 0` or OOM; `count == 0` returns null.
-* `count: Int` — number of `T` elements to allocate.
-
-#### `realloc(self, new_count: Int) -> Pointer<T>`
-Resizes an allocation from `Pointer.alloc`/`realloc` to `new_count` elements, preserving overlapping data and freeing the old block (requires `@is_flat(T)`). Faults on negative count or OOM.
-* `new_count: Int` — desired element count (`0` frees `self` and returns null).
-
-#### `free(self)`
-Releases an off-heap block obtained from `Pointer.alloc` or `Pointer.realloc` (no-op for null).
 
 #### `offset(self, delta: Int) -> Pointer<T>`
 Advances `self` by `delta * stride(T)` bytes (requires `@is_flat(T)`); faults with `NullPointer` if `self` is null.
@@ -69,7 +88,7 @@ Reinterprets the address as `Pointer<U>` without changing the bit value.
 
 ### Constructors
 
-#### `Buffer.alloc<T>(count: Int) -> Buffer<T>`
+#### `Buffer.uninit<T>(count: Int) -> Buffer<T>`
 Allocates uninitialized off-heap storage for `count` flat `T` elements (requires `@is_flat(T)`). Faults if `count < 0`.
 * `count: Int` — element capacity/length.
 
@@ -87,8 +106,8 @@ Allocates a new off-heap buffer and copies elements from `[T]`.
 * `is_empty(self) -> Bool` — `true` if `len() == 0`.
 * `is_closed(self) -> Bool` — `true` after `close()` frees storage.
 * `close(self) -> Result<Null, StdError>` — frees off-heap storage atomically (safe to call multiple times; invoked automatically by `with`).
-* `as_ptr(self) -> Pointer<T>` — returns backing `Pointer<T>` (faults if closed).
-* `realloc(var self, new_count: Int)` — resizes buffer preserving common prefix (faults if closed or negative).
+* `as_ptr(self) -> Pointer<T>` — borrows the backing address, valid until `resize` or `close` (faults if closed). Never pass it to `mem.free`.
+* `resize(var self, new_count: Int)` — resizes buffer preserving common prefix (faults if closed or negative).
 
 ### Element Access & Bulk Operations
 

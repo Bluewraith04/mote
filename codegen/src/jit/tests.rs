@@ -158,11 +158,11 @@ fn jit_pointer_and_buffer_fault_on_null_oob_and_use_after_close() {
     let ran = compile(&null_load.module, &mut null_load.program, &null_load.interner, EntryKind::Main).unwrap().run();
     assert_eq!(ran.fault.as_ref().map(|f| f.kind), Some(mote_abi::FaultKind::NullPointer));
 
-    let mut neg_alloc = built("import std.mem.*\nfn main() {\n    let p = Pointer<Int>.alloc(-1)\n}\n");
+    let mut neg_alloc = built("import std.mem\nfn main() {\n    let p = mem.alloc<Int>(-1)\n}\n");
     let ran = compile(&neg_alloc.module, &mut neg_alloc.program, &neg_alloc.interner, EntryKind::Main).unwrap().run();
     assert_eq!(ran.fault.as_ref().map(|f| f.kind), Some(mote_abi::FaultKind::IndexOutOfRange));
 
-    let mut closed = built("import std.mem.{Buffer}\nfn main() {\n    let b = Buffer<Int>.alloc(2)\n    let _ = b.close()\n    println(b.get(0))\n}\n");
+    let mut closed = built("import std.mem.{Buffer}\nfn main() {\n    let b = Buffer<Int>.uninit(2)\n    let _ = b.close()\n    println(b.get(0))\n}\n");
     let ran = compile(&closed.module, &mut closed.program, &closed.interner, EntryKind::Main).unwrap().run();
     assert_eq!(ran.fault.as_ref().map(|f| f.kind), Some(mote_abi::FaultKind::Raised));
     assert!(ran.fault.as_ref().unwrap().message.contains("closed"));

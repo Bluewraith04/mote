@@ -120,7 +120,7 @@ pub class GpuBuffer<T>: (Closeable) {
         if self.count == 0 {
             return Ok([])
         }
-        var tmp = Buffer<T>.alloc(self.count)
+        var tmp = Buffer<T>.uninit(self.count)
         match self.download_buffer(tmp) {
             Err(e) => {
                 let _ = tmp.close()

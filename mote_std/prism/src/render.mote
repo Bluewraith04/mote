@@ -176,7 +176,7 @@ pub class Texture: (Closeable) {
         if self.closed.load() { return Err(StdError.other("Texture is closed")) }
         let enc = prism_encoder_create(self.dev_handle)
         if enc == 0 { return Err(last_error("prism_encoder_create failed")) }
-        let buf = Buffer<UInt8>.alloc(byte_len)
+        let buf = Buffer<UInt8>.uninit(byte_len)
         let rc = prism_encoder_submit_and_read_texture(self.dev_handle, enc, self.handle, buf.as_ptr(), byte_len)
         let _ = prism_encoder_free(enc)
         if rc < 0 {

@@ -1,8 +1,30 @@
-// Raw off-heap pointers and owned 64-byte-aligned buffers for flat types.
+// Off-heap memory for flat types: Pointer addresses, manual alloc/resize/free, owned Buffer, Scratch arena.
 
 import std.error.{StdError}
 import std.traits.{Closeable}
 
+/// Allocates 64-byte-aligned off-heap storage for `count` flat `T` elements; release with `free`.
+pub fn alloc<T>(count: Int) -> Pointer<T> {
+    comptime if !@is_flat(T) {
+        @compile_error("std.mem.alloc requires a flat type without GC references")
+    }
+    return @__ptr_alloc<T>(count)
+}
+
+/// Resizes a block from `alloc` to hold `count` elements, preserving the common prefix.
+pub fn resize<T>(ptr: Pointer<T>, count: Int) -> Pointer<T> {
+    comptime if !@is_flat(T) {
+        @compile_error("std.mem.resize requires a flat type without GC references")
+    }
+    return @__ptr_realloc<T>(ptr, count)
+}
+
+/// Releases a block from `alloc` or `resize`; no-op for null.
+pub fn free<T>(ptr: Pointer<T>) {
+    @__ptr_free<T>(ptr)
+}
+
+/// Non-owning address of flat `T` elements; never allocates or frees.
 extend<T> Pointer<T> {
     /// Returns a null `Pointer<T>` (address 0).
     pub fn nil() -> Pointer<T> {
@@ -17,27 +39,6 @@ extend<T> Pointer<T> {
     /// Returns true when the pointer holds address 0.
     pub fn is_null(self) -> Bool {
         return self.address == (0 as UInt64)
-    }
-
-    /// Allocates 64-byte-aligned off-heap storage for `count` flat `T` elements.
-    pub fn alloc(count: Int) -> Pointer<T> {
-        comptime if !@is_flat(T) {
-            @compile_error("Pointer<T> element operations require a flat type without GC references")
-        }
-        return @__ptr_alloc<T>(count)
-    }
-
-    /// Resizes an off-heap allocation from `Pointer.alloc` to hold `new_count` elements.
-    pub fn realloc(self, new_count: Int) -> Pointer<T> {
-        comptime if !@is_flat(T) {
-            @compile_error("Pointer<T> element operations require a flat type without GC references")
-        }
-        return @__ptr_realloc<T>(self, new_count)
-    }
-
-    /// Releases an off-heap block obtained from `Pointer.alloc` or `Pointer.realloc`.
-    pub fn free(self) {
-        @__ptr_free<T>(self)
     }
 
     /// Advances the pointer by `delta` elements of size and stride `T`.
@@ -109,14 +110,14 @@ pub class Buffer<T>: (Closeable) {
     closed: AtomicBool
 
     /// Allocates uninitialized off-heap storage for `count` flat `T` elements.
-    pub fn alloc(count: Int) -> Buffer<T> {
+    pub fn uninit(count: Int) -> Buffer<T> {
         comptime if !@is_flat(T) {
             @compile_error("Buffer<T> requires a flat element type without GC references")
         }
         if count < 0 {
-            @fault("Buffer.alloc: negative count")
+            @fault("Buffer.uninit: negative count")
         }
-        let ptr = Pointer<T>.alloc(count)
+        let ptr: Pointer<T> = alloc(count)
         return Buffer<T> { addr: AtomicInt.new(ptr.address as Int), count: AtomicInt.new(count), closed: AtomicBool.new(false) }
     }
 
@@ -125,7 +126,7 @@ pub class Buffer<T>: (Closeable) {
         comptime if !@is_flat(T) {
             @compile_error("Buffer<T> requires a flat element type without GC references")
         }
-        var buf = Buffer<T>.alloc(count)
+        var buf = Buffer<T>.uninit(count)
         if count > 0 {
             buf.zero()
         }
@@ -138,7 +139,7 @@ pub class Buffer<T>: (Closeable) {
             @compile_error("Buffer<T> requires a flat element type without GC references")
         }
         let n = @__array_len(xs)
-        let buf = Buffer<T>.alloc(n)
+        let buf = Buffer<T>.uninit(n)
         if n > 0 {
             let p = buf.as_ptr()
             var i = 0
@@ -171,13 +172,13 @@ pub class Buffer<T>: (Closeable) {
             let raw = self.addr.swap(0)
             self.count.store(0)
             if raw != 0 {
-                Pointer<T>.from_address(raw as UInt64).free()
+                free(Pointer<T>.from_address(raw as UInt64))
             }
         }
         return Ok(null)
     }
 
-    /// Returns the underlying `Pointer<T>`; faults if the buffer is closed.
+    /// Returns the underlying `Pointer<T>`, valid until `resize` or `close`; faults if closed.
     pub fn as_ptr(self) -> Pointer<T> {
         comptime if !@is_flat(T) {
             @compile_error("Buffer<T> requires a flat element type without GC references")
@@ -189,18 +190,14 @@ pub class Buffer<T>: (Closeable) {
     }
 
     /// Resizes the buffer to hold `new_count` elements, preserving the common prefix.
-    pub fn realloc(var self, new_count: Int) {
+    pub fn resize(var self, new_count: Int) {
         comptime if !@is_flat(T) {
             @compile_error("Buffer<T> requires a flat element type without GC references")
         }
-        if self.closed.load() {
-            @fault("Buffer is closed")
-        }
         if new_count < 0 {
-            @fault("Buffer.realloc: negative count")
+            @fault("Buffer.resize: negative count")
         }
-        let old = Pointer<T>.from_address(self.addr.load() as UInt64)
-        let next = old.realloc(new_count)
+        let next = resize(self.as_ptr(), new_count)
         self.addr.store(next.address as Int)
         self.count.store(new_count)
     }
@@ -210,14 +207,11 @@ pub class Buffer<T>: (Closeable) {
         comptime if !@is_flat(T) {
             @compile_error("Buffer<T> requires a flat element type without GC references")
         }
-        if self.closed.load() {
-            @fault("Buffer is closed")
-        }
-        let n = self.count.load()
-        if index < 0 || index >= n {
+        let p = self.as_ptr()
+        if index < 0 || index >= self.count.load() {
             @__index_out_of_range()
         }
-        return Pointer<T>.from_address(self.addr.load() as UInt64).load(index)
+        return p.load(index)
     }
 
     /// Reads the element at `index` or returns `fallback` when out of bounds; faults if closed.
@@ -225,14 +219,11 @@ pub class Buffer<T>: (Closeable) {
         comptime if !@is_flat(T) {
             @compile_error("Buffer<T> requires a flat element type without GC references")
         }
-        if self.closed.load() {
-            @fault("Buffer is closed")
-        }
-        let n = self.count.load()
-        if index < 0 || index >= n {
+        let p = self.as_ptr()
+        if index < 0 || index >= self.count.load() {
             return fallback
         }
-        return Pointer<T>.from_address(self.addr.load() as UInt64).load(index)
+        return p.load(index)
     }
 
     /// Writes `value` at `index`, faulting if closed or out of bounds.
@@ -240,14 +231,11 @@ pub class Buffer<T>: (Closeable) {
         comptime if !@is_flat(T) {
             @compile_error("Buffer<T> requires a flat element type without GC references")
         }
-        if self.closed.load() {
-            @fault("Buffer is closed")
-        }
-        let n = self.count.load()
-        if index < 0 || index >= n {
+        let p = self.as_ptr()
+        if index < 0 || index >= self.count.load() {
             @__index_out_of_range()
         }
-        Pointer<T>.from_address(self.addr.load() as UInt64).store(value, index)
+        p.store(value, index)
     }
 
     pub fn __getitem__(self, index: Int) -> T {
@@ -333,7 +321,7 @@ pub class Scratch: (Closeable) {
             @fault("Scratch.new: initial_bytes must be positive")
         }
         var slabs: List<Buffer<UInt8>> = []
-        slabs.push(Buffer<UInt8>.alloc(initial_bytes))
+        slabs.push(Buffer<UInt8>.uninit(initial_bytes))
         return Scratch { slabs: slabs, slab_index: 0, offset: 0, closed: AtomicBool.new(false) }
     }
 
@@ -366,7 +354,7 @@ pub class Scratch: (Closeable) {
             }
             let next_cap = if slab.len() * 2 > bytes { slab.len() * 2 } else { bytes }
             let alloc_cap = if next_cap < 4096 { 4096 } else { next_cap }
-            self.slabs.push(Buffer<UInt8>.alloc(alloc_cap))
+            self.slabs.push(Buffer<UInt8>.uninit(alloc_cap))
             self.slab_index += 1
             self.offset = 0
         }

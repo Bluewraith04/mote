@@ -78,9 +78,9 @@ test "gpu compute vector add on Float32 arrays" {
 test "gpu compute 64x64 f32 gemm matches cpu" {
     let n = 64
     let nn = n * n
-    let ha = Buffer<Float32>.alloc(nn)
-    let hb = Buffer<Float32>.alloc(nn)
-    var hc_gpu = Buffer<Float32>.alloc(nn)
+    let ha = Buffer<Float32>.uninit(nn)
+    let hb = Buffer<Float32>.uninit(nn)
+    var hc_gpu = Buffer<Float32>.uninit(nn)
     var pa = ha.as_ptr()
     var pb = hb.as_ptr()
     var r = 0

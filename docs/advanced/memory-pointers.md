@@ -23,20 +23,20 @@ Heap-allocated Mote objects (`class`, `String`, `[T]`, `List<T>`, closures, `Box
 
 ## Off-Heap `Pointer<T>`
 
-`Pointer<T>` is a universal 1-word value type carrying one field, `pub address: UInt64`, which the GC never traces or collects:
+`Pointer<T>` is a universal 1-word value type carrying one field, `pub address: UInt64`, which the GC never traces or collects. A pointer is only an address: it never owns, allocates, or frees memory. Memory comes from `std.mem.alloc`, a `Buffer<T>`, a `Scratch`, or a native library:
 
 ```mote,ignore
-import std.mem.*
+import std.mem
 
-var p = Pointer<Float>.alloc(64)
+var p = mem.alloc<Float>(64)
 p[0] = 1.0
 ...
-p.free()
+mem.free(p)
 ```
 
 * **Type safety for handles**: the type parameter `T` distinguishes pointer types (`Pointer<Db>` cannot pass where `Pointer<Stmt>` is expected) even when `T` is an empty/opaque FFI tag struct.
-* **Manual allocation & pointer arithmetic (`std.mem`)**:
-  * `Pointer<T>.alloc(count)` / `.realloc(new_count)` / `.free()`: backed by system allocation aligned to `max(align_of(T), 64)` bytes (64-byte cache-line / SIMD alignment). Counts `< 0` fault with `IndexOutOfRange`; `0` frees/returns null; OOM faults with `MemoryLimit`. Element operations require `comptime if !@is_flat(T)` so GC pointers cannot be hidden off-heap.
+* **Manual allocation (`std.mem`)**: `mem.alloc<T>(count)` / `mem.resize(ptr, count)` / `mem.free(ptr)` are backed by system allocation aligned to `max(align_of(T), 64)` bytes (64-byte cache-line / SIMD alignment). Counts `< 0` fault with `IndexOutOfRange`; `0` frees/returns null; OOM faults with `MemoryLimit`. They require `@is_flat(T)` so GC pointers cannot be hidden off-heap.
+* **Pointer operations**:
   * `.offset(delta)` advances by `delta * stride(T)` (where `stride(T) = align_up(size(T), align(T))`), faulting with `NullPointer` if null.
   * `.load(index = 0)`, `p[i]`, `.store(val, index = 0)`, `p[i] = val` (requiring `var self`), `.copy_from(src, count)` (overlap-safe `memmove`), and `.zero(count)` fault on null pointers (`NullPointer`). Raw `Pointer<T>` accesses are **not** bounds-checked for element counts and do not protect against use-after-free or double-free.
   * `.nil()`, `.from_address(u64)`, `.is_null()`, and `.cast<U>()` convert addresses cleanly without element access constraints.
@@ -55,5 +55,5 @@ with buf = Buffer<Float>.zeroed(1024) {
 } // frees off-heap memory deterministically; invisible to GC scans
 ```
 
-* `.alloc(n)`, `.zeroed(n)`, `.from_array(xs)`, `.close()` (idempotent via atomic flag swap; faults on access after close), `.realloc(n)`, `.len()`, `.is_empty()`, `.is_closed()`, `.get(i)`, `.get_or(i, d)`, `.set(i, v)`, `b[i]`, `b[i] = v`, `.fill(v)`, `.zero()`, `.copy_from(other)`, `.to_array()`, `.as_ptr() -> Pointer<T>`.
+* `.uninit(n)`, `.zeroed(n)`, `.from_array(xs)`, `.close()` (idempotent via atomic flag swap; faults on access after close), `.resize(n)`, `.len()`, `.is_empty()`, `.is_closed()`, `.get(i)`, `.get_or(i, d)`, `.set(i, v)`, `b[i]`, `b[i] = v`, `.fill(v)`, `.zero()`, `.copy_from(other)`, `.to_array()`, `.as_ptr() -> Pointer<T>`.
 * Coerces zero-copy to `Span<T>` (or `MutSpan<T>` through a `var` path) and slices with `b[a..b]` or `.slice(a, b)` for tight numeric loops without allocating GC arrays.
